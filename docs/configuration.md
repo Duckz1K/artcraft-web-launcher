@@ -128,6 +128,21 @@ Apps from the built-in manifest or `config.toml` always win: an entry or link wi
 | `metadata_url` | string; `"https://getartcraft.com/apps"` | The site's app list, and the base of the apps' pages, `<metadata_url>/<id>`; a trailing `/` is trimmed. Must be an `http(s)` URL; `""` stops reading the list, the pages and offering their screenshots, so apps discovered from then on show only the feed's name. With both `""`, discovery is off. |
 | `interval` | duration; `"1d"` | Time between two reads of the sources; at least `"1h"`. |
 
+## `[documents]`
+
+Per-account document folders. Each account has a folder below `dir` named after the account in lowercase (`DIR/alice/`), holding plain files that a person can also reach directly (a NAS share, a backup). The apps open files from it and save into it through the page that hosts them, using their `craft-web-host` messages. Every request is limited to the signed-in account's own folder; an administrator gets no access to other accounts' documents through the server. The operator with access to the directory can read everything in it.
+
+File and folder names follow what file sharing accepts: no empty part, no `.` or `..`, no name starting with `.` (the server names its temporary files that way), no control characters and none of `\ : * ? " < > |`, no leading or trailing space and no trailing dot; at most 255 bytes per part, 16 parts and 1024 bytes in all. Saves are atomic (a hidden temporary file, then a rename) and symbolic links in the folder are never followed.
+
+| Key | Type; default | Meaning and validation |
+| --- | --- | --- |
+| `enabled` | bool; `false` | Serve `/documents/`. Needs `[auth] methods`: documents belong to accounts. |
+| `dir` | path; `"/srv/documents"` | Absolute path, outside `DATA_DIR`, `STATE_DIR`, `CACHE_DIR` and `WORK_DIR`. Mount it as a volume the service account can write. |
+| `max_file` | size; `"1GiB"` | The largest file a save may write. |
+| `apps` | list of app IDs; `["cadcraft", "deckcraft", "figcraft", "filmcraft", "gridcraft", "pdfcraft", "vectorcraft", "wordcraft"]` | The apps whose web builds speak `craft-web-host` (the default lists those whose releases had it in December 2026). Their launcher tile opens `/documents/<app>/`, the page that frames the app, opens the chosen file in it and writes what it saves; the tile's menu keeps **Open without documents**. Other apps, and apps with their own `origin`, open as before. |
+
+`/documents/` lists the account's files by app: **New** opens an empty document, **Import…** (or dropping files on an app) copies files from the computer into the app's folder, and each file can be opened, downloaded or deleted (for good). On the page hosting an app, a save goes to the folder of the opened document (the app's folder for a new one) under the name the app gives; a file written during the visit is written again in place, any other existing file is never replaced (the save gets a numbered name and the page says so), a failed save stays on screen with **Retry** and **Download**, and leaving the page warns while changes are unsaved. Keep the folder in your backups or snapshots: saving replaces a file and deleting is final.
+
 ## Apps and the built-in manifest
 
 The [built-in manifest](../host/src/manifest.toml) is compiled into `craft-host`; do not edit it to customize a deployed server. It lists the apps of the ArtCraft Launcher catalogue: the official PhotoCraft, VectorCraft, FilmCraft, LightCraft, PdfCraft, EffectCraft, DesignCraft, WordCraft, DeckCraft, GridCraft, CADCraft, SoundCraft, FigCraft and Craft Anything, and the community app SolidCraft (Tangency Labs). All of them are installed and kept up to date unless an administrator disables them in `/admin` or `config.toml` sets `enabled = false`. They are auto-updated on the stable channel, use `SHA256SUMS.txt` as a checksum-asset name, and serve under `/<entry>/` (stable URL) while versioned resources live at `/<entry>/<version>/`. An app's default `entry` is its ID; its default `release_dir` is `releases/<id>` under `DATA_DIR`. An app released after this version is discovered at run time (see [`[discovery]`](#discovery)); an `[apps.<id>]` section (below) defines any other app, or one that discovery is turned off for.

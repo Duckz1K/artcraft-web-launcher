@@ -152,7 +152,12 @@ pub fn request_host(headers: &HeaderMap, peer: IpAddr, server: &ServerSettings) 
 
 /// The CSRF cookie: readable by the admin page's script, sent only to /admin.
 pub fn csrf_cookie(value: &str, secure: bool) -> String {
-    let mut c = format!("{CSRF_COOKIE}={value}; Path=/admin; SameSite=Strict");
+    csrf_cookie_at("/admin", value, secure)
+}
+
+/// The CSRF cookie for the pages below `path` only (`/admin`, `/documents`).
+pub fn csrf_cookie_at(path: &str, value: &str, secure: bool) -> String {
+    let mut c = format!("{CSRF_COOKIE}={value}; Path={path}; SameSite=Strict");
     if secure {
         c.push_str("; Secure");
     }

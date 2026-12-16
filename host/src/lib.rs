@@ -14,6 +14,7 @@ pub mod config;
 pub mod daemon;
 pub mod discovery;
 pub mod doctor;
+pub mod documents;
 pub mod fsutil;
 pub mod github;
 pub mod glob;

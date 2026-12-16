@@ -24,6 +24,10 @@ pub struct AppStatus {
     pub name: String,
     /// Stable entry path, relative to the site root.
     pub url: String,
+    /// The page that opens the app on the account's documents, relative to the site root, when
+    /// `[documents]` hosts it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documents_url: Option<String>,
     /// "ready", "installing", "failed" or "disabled".
     pub state: String,
     pub enabled: bool,
@@ -190,6 +194,7 @@ pub fn app_status(cfg: &Config, app: &AppConfig, state: &AppState, public: bool)
         id: app.id.clone(),
         name: app.name.clone(),
         url: format!("{base}{}/", app.entry),
+        documents_url: crate::documents::hosted(cfg, app).then(|| format!("documents/{}/", app.id)),
         state: st.into(),
         enabled,
         enabled_by: cfg.enabled_by(app),

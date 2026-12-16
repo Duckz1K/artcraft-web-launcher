@@ -11,7 +11,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::access::{
-    AdminSettings, AuthSettings, RawAdmin, RawAuth, RawServer, ServerSettings, build_admin,
+    AdminSettings, AuthSettings, RawAdmin, RawAuth, RawServer, ServerSettings, SignIn, build_admin,
     build_auth, build_server,
 };
 use crate::version::parse_tag;
@@ -19,7 +19,15 @@ use crate::version::parse_tag;
 pub const MANIFEST: &str = include_str!("manifest.toml");
 pub const STAGING_DIR: &str = ".staging";
 /// Paths the server answers itself; an app entry must not shadow them.
-pub const RESERVED_ENTRIES: &[&str] = &["admin", "auth", "launcher", "healthz", "readyz", "status"];
+pub const RESERVED_ENTRIES: &[&str] = &[
+    "admin",
+    "auth",
+    "documents",
+    "launcher",
+    "healthz",
+    "readyz",
+    "status",
+];
 /// GitHub's API limit without a token: 60 requests per hour per IP address, conditional (304)
 /// requests included, shared with every other unauthenticated client behind that address.
 pub const ANONYMOUS_LIMIT_PER_HOUR: u64 = 60;
@@ -244,6 +252,46 @@ pub struct LauncherSettings {
     pub screenshots_url: Option<String>,
 }
 
+/// Per-account document folders that pages hosting the apps open files from and save into, see
+/// [`crate::documents`]. Off by default.
+#[derive(Debug, Clone)]
+pub struct DocumentsSettings {
+    pub enabled: bool,
+    /// One folder per account below this one, plain files a person can also reach directly.
+    pub dir: PathBuf,
+    /// The largest file a save may write.
+    pub max_file_bytes: u64,
+    /// The apps whose web builds speak the `craft-web-host` messages: their launcher tile opens
+    /// them on the account's documents.
+    pub apps: Vec<String>,
+}
+
+/// The apps whose surveyed web releases (December 2026) have the `craft-web-host` bridge.
+pub const DEFAULT_DOCUMENT_APPS: &[&str] = &[
+    "cadcraft",
+    "deckcraft",
+    "figcraft",
+    "filmcraft",
+    "gridcraft",
+    "pdfcraft",
+    "vectorcraft",
+    "wordcraft",
+];
+
+impl Default for DocumentsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            dir: PathBuf::from("/srv/documents"),
+            max_file_bytes: 1 << 30,
+            apps: DEFAULT_DOCUMENT_APPS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        }
+    }
+}
+
 /// Where and how often new apps are discovered, see [`crate::discovery`]; a `None` URL turns
 /// that part off.
 #[derive(Debug, Clone)]
@@ -295,6 +343,7 @@ pub struct Config {
     pub admin: AdminSettings,
     pub launcher: LauncherSettings,
     pub discovery: DiscoverySettings,
+    pub documents: DocumentsSettings,
     pub apps: Vec<AppConfig>,
     pub config_file_found: bool,
     pub switches: Switches,
@@ -419,6 +468,7 @@ struct RawFile {
     admin: Option<RawAdmin>,
     launcher: Option<RawLauncher>,
     discovery: Option<RawDiscovery>,
+    documents: Option<RawDocuments>,
     #[serde(default)]
     apps: toml::Table,
 }
@@ -427,6 +477,15 @@ struct RawFile {
 #[serde(deny_unknown_fields)]
 struct RawLauncher {
     screenshots_url: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawDocuments {
+    enabled: Option<bool>,
+    dir: Option<String>,
+    max_file: Option<Quantity>,
+    apps: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1274,6 +1333,12 @@ pub fn load_config(paths: Paths) -> Result<Config, ConfigError> {
     );
     let launcher = build_launcher(raw.launcher.unwrap_or_default(), &mut problems);
     let discovery = build_discovery(raw.discovery.unwrap_or_default(), &mut problems);
+    let documents = build_documents(
+        raw.documents.unwrap_or_default(),
+        &auth,
+        &paths,
+        &mut problems,
+    );
     if !problems.is_empty() {
         return Err(ConfigError(problems));
     }
@@ -1302,10 +1367,62 @@ pub fn load_config(paths: Paths) -> Result<Config, ConfigError> {
         admin,
         launcher,
         discovery,
+        documents,
         apps,
         config_file_found: found,
         switches,
     })
+}
+
+fn build_documents(
+    raw: RawDocuments,
+    auth: &AuthSettings,
+    paths: &Paths,
+    problems: &mut Vec<String>,
+) -> DocumentsSettings {
+    let d = DocumentsSettings::default();
+    let documents = DocumentsSettings {
+        enabled: raw.enabled.unwrap_or(d.enabled),
+        dir: raw.dir.map(PathBuf::from).unwrap_or(d.dir),
+        max_file_bytes: parse_size(
+            raw.max_file,
+            "[documents] max_file",
+            d.max_file_bytes,
+            problems,
+        ),
+        apps: raw.apps.unwrap_or(d.apps),
+    };
+    if !documents.enabled {
+        return documents;
+    }
+    if auth.sign_in == SignIn::None {
+        problems.push(
+            "[documents] enabled: documents belong to accounts; set [auth] methods first".into(),
+        );
+    }
+    if !documents.dir.is_absolute() {
+        problems.push(format!(
+            "[documents] dir: {:?} must be an absolute path",
+            documents.dir
+        ));
+    }
+    for (name, root) in [
+        ("data", &paths.data),
+        ("state", &paths.state),
+        ("cache", &paths.cache),
+        ("work", &paths.work),
+    ] {
+        if documents.dir.starts_with(root) || root.starts_with(&documents.dir) {
+            problems.push(format!(
+                "[documents] dir: {:?} overlaps the {name} directory {:?}",
+                documents.dir, root
+            ));
+        }
+    }
+    if documents.max_file_bytes == 0 {
+        problems.push("[documents] max_file: must be more than 0".into());
+    }
+    documents
 }
 
 fn build_launcher(raw: RawLauncher, problems: &mut Vec<String>) -> LauncherSettings {
@@ -1833,6 +1950,45 @@ entry = "effectcraft"
                 .any(|e| e.contains("DATA_DIR") && e.contains("CACHE_DIR")),
             "{:?}",
             err.0
+        );
+    }
+
+    #[test]
+    fn documents_are_off_by_default_and_need_accounts_and_their_own_directory() {
+        let c = load("").unwrap();
+        assert!(!c.documents.enabled);
+        assert_eq!(c.documents.max_file_bytes, 1 << 30);
+        let c = load(
+            "[auth]\nmethods = [\"local\"]\n[documents]\nenabled = true\ndir = \"/volume/docs\"\nmax_file = \"5MiB\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            (c.documents.dir.to_str(), c.documents.max_file_bytes),
+            (Some("/volume/docs"), 5 << 20)
+        );
+        let err = load("[documents]\nenabled = true\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("documents belong to accounts"), "{err}");
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        for (doc_dir, needle) in [
+            ("docs".to_string(), "absolute path"),
+            (data.join("docs").display().to_string(), "overlaps the data"),
+        ] {
+            let err = load_in(
+                dir.path(),
+                &format!(
+                    "[auth]\nmethods = [\"local\"]\n[documents]\nenabled = true\ndir = {doc_dir:?}\n"
+                ),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains(needle), "{doc_dir}: {err}");
+        }
+        assert!(
+            load("[documents]\nenabled = false\nbogus = 1\n").is_err(),
+            "unknown keys are refused"
         );
     }
 }

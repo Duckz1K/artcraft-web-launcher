@@ -107,6 +107,20 @@ fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<(&str
             }
             r.call()
         }
+        ("DELETE", _) => {
+            let mut r = a.delete(url);
+            for (k, v) in headers {
+                r = r.header(*k, *v);
+            }
+            r.call()
+        }
+        ("PUT", body) => {
+            let mut r = a.put(url);
+            for (k, v) in headers {
+                r = r.header(*k, *v);
+            }
+            r.send(body.map_or(&[][..], |(_, b)| b))
+        }
         (_, body) => {
             let mut r = a.post(url);
             for (k, v) in headers {
@@ -2186,4 +2200,228 @@ fn apps_the_site_lists_are_discovered_when_their_repository_has_a_web_release() 
     );
     assert!(refresh(&restarted, Refresh::Everything).is_err());
     assert_eq!(load(&e.cfg.paths.state).len(), 1);
+}
+
+#[test]
+fn documents_stay_in_each_accounts_folder() {
+    let gh = FakeGitHub::start();
+    let docs = tempfile::tempdir().unwrap();
+    let e = installed_env(
+        &gh,
+        &format!(
+            "[auth]\nmethods = [\"local\"]\napps = \"signed-in\"\n[documents]\nenabled = true\ndir = {:?}\nmax_file = 64\napps = [\"testcraft\"]\n",
+            docs.path().display().to_string()
+        ),
+    );
+    write_users(
+        &e,
+        &[("Ana", "s3cret-pw", "user"), ("bo", "bo-password", "user")],
+    );
+    let s = start(&e);
+    let u = &s.url;
+    let api = |p: &str| format!("{u}/documents/api/{p}");
+    let csrf = "c".repeat(32);
+    let signed = |user: &str, pw: &str| {
+        let session = session_from(&form_login(u, user, pw, ""));
+        format!("{session}; craft_csrf={csrf}")
+    };
+    let ana = signed("Ana", "s3cret-pw");
+    let bo = signed("bo", "bo-password");
+    let w = |cookie: &str| {
+        [
+            ("Cookie", cookie.to_string()),
+            ("X-Craft-CSRF", csrf.clone()),
+        ]
+    };
+    let put = |cookie: &str, path: &str, data: &[u8], extra: &[(&str, &str)]| {
+        let h = w(cookie);
+        let mut hs: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        hs.extend_from_slice(extra);
+        request(
+            "PUT",
+            &api(&format!("file/{path}")),
+            &hs,
+            Some(("application/octet-stream", data)),
+        )
+    };
+
+    // Writing needs an account and the CSRF header.
+    assert_eq!(get(&api("files"), &[]).status, 401);
+    let no_csrf = request(
+        "PUT",
+        &api("file/vectorcraft/logo.svg"),
+        &[("Cookie", ana.as_str())],
+        Some(("image/svg+xml", b"<svg/>")),
+    );
+    assert_eq!(no_csrf.status, 403, "{}", no_csrf.text());
+
+    let r = put(&ana, "vectorcraft/Mon%20logo.svg", b"<svg/>", &[]);
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(json_body(&r)["path"], "vectorcraft/Mon logo.svg");
+    assert_eq!(
+        std::fs::read(docs.path().join("ana/vectorcraft/Mon logo.svg")).unwrap(),
+        b"<svg/>",
+        "plain files in the account's folder, named in lowercase"
+    );
+    assert_eq!(
+        put(
+            &ana,
+            "vectorcraft/Mon%20logo.svg",
+            b"<svg></svg>",
+            &[("If-None-Match", "*")]
+        )
+        .status,
+        409,
+        "create-only does not replace"
+    );
+    assert_eq!(put(&ana, "big.bin", &[0u8; 65], &[]).status, 413);
+    assert!(!docs.path().join("ana/big.bin").exists());
+    for bad in ["..%2Fbo%2Fx", ".hidden", "a%5Cb", "a/..%2F..%2Fx"] {
+        assert_eq!(put(&ana, bad, b"x", &[]).status, 400, "{bad}");
+    }
+
+    let list = json_body(&get(&api("files"), &[("Cookie", ana.as_str())]));
+    assert_eq!(list["files"][0]["path"], "vectorcraft/Mon logo.svg");
+    assert_eq!(list["files"].as_array().unwrap().len(), 1);
+    let file = get(
+        &api("file/vectorcraft/Mon%20logo.svg"),
+        &[("Cookie", ana.as_str())],
+    );
+    assert_eq!((file.status, file.body.as_slice()), (200, &b"<svg/>"[..]));
+    assert_eq!(
+        file.header("content-type"),
+        Some("application/octet-stream")
+    );
+    assert_eq!(file.header("content-disposition"), Some("attachment"));
+    assert!(
+        file.header("content-security-policy")
+            .unwrap()
+            .contains("sandbox")
+    );
+    assert_eq!(file.header("x-content-type-options"), Some("nosniff"));
+
+    // Another account sees and touches nothing of Ana's.
+    let bo_list = json_body(&get(&api("files"), &[("Cookie", bo.as_str())]));
+    assert_eq!(bo_list["files"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        get(
+            &api("file/vectorcraft/Mon%20logo.svg"),
+            &[("Cookie", bo.as_str())]
+        )
+        .status,
+        404
+    );
+    let h = w(&bo);
+    let hs: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    assert_eq!(
+        request("DELETE", &api("file/vectorcraft/Mon%20logo.svg"), &hs, None).status,
+        404
+    );
+    assert!(docs.path().join("ana/vectorcraft/Mon logo.svg").exists());
+
+    // The page hosting an app: only for an account, with its own CSRF cookie and the app framed
+    // from the same origin.
+    let anon = get(
+        &format!("{u}/documents/testcraft/?file=a"),
+        &[("Accept", "text/html")],
+    );
+    assert!(
+        anon.status == 303 || anon.status == 302 || anon.status == 401,
+        "{}",
+        anon.status
+    );
+    assert_eq!(
+        get(
+            &format!("{u}/documents/testcraft"),
+            &[("Cookie", ana.as_str())]
+        )
+        .header("location"),
+        Some("testcraft/")
+    );
+    let ana_session = ana.split(';').next().unwrap();
+    let page = get(
+        &format!("{u}/documents/testcraft/"),
+        &[("Cookie", ana_session)],
+    );
+    assert_eq!(page.status, 200);
+    assert!(
+        page.text().contains(r#"data-app="testcraft""#),
+        "{}",
+        page.text()
+    );
+    assert!(page.text().contains(r#"data-name="TestCraft""#));
+    assert_eq!(
+        page.header("content-security-policy"),
+        Some("frame-ancestors 'self'")
+    );
+    let cookie = page
+        .headers
+        .iter()
+        .find(|(k, v)| k.eq_ignore_ascii_case("set-cookie") && v.starts_with("craft_csrf="))
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| panic!("csrf cookie: {:?}", page.headers));
+    assert!(cookie.contains("Path=/documents"), "{cookie}");
+    let js = get(
+        &format!("{u}/documents/host.js"),
+        &[("Cookie", ana.as_str())],
+    );
+    assert_eq!(js.status, 200);
+    assert!(js.text().contains("?host=parent"));
+    assert_eq!(
+        get(
+            &format!("{u}/documents/nosuchcraft/"),
+            &[("Cookie", ana.as_str())]
+        )
+        .status,
+        404
+    );
+
+    // The list page, the apps that open documents, and where the launcher sends them.
+    let list = get(&format!("{u}/documents/"), &[("Cookie", ana_session)]);
+    assert_eq!(list.status, 200);
+    assert!(list.text().contains("list.js"));
+    assert_eq!(
+        get(
+            &format!("{u}/documents/list.js"),
+            &[("Cookie", ana_session)]
+        )
+        .status,
+        200
+    );
+    let apps = json_body(&get(&api("apps"), &[("Cookie", ana_session)]));
+    assert_eq!(apps["apps"][0]["id"], "testcraft");
+    assert_eq!(apps["apps"].as_array().unwrap().len(), 1);
+    let status = json_body(&get(
+        &format!("{u}/status.json"),
+        &[("Cookie", ana_session)],
+    ));
+    let testcraft = status["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "testcraft")
+        .unwrap();
+    assert_eq!(testcraft["documents_url"], "documents/testcraft/");
+    assert_eq!(testcraft["url"], "testcraft/");
+    let me = json_body(&get(&format!("{u}/auth/me"), &[("Cookie", ana_session)]));
+    assert_eq!(me["documents_url"], "documents/");
+
+    let h = w(&ana);
+    let hs: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    assert_eq!(
+        request("DELETE", &api("file/vectorcraft/Mon%20logo.svg"), &hs, None).status,
+        204
+    );
+    assert!(!docs.path().join("ana/vectorcraft/Mon logo.svg").exists());
+}
+
+#[test]
+fn documents_are_off_unless_enabled() {
+    let gh = FakeGitHub::start();
+    let e = installed_env(&gh, "");
+    let s = start(&e);
+    assert_eq!(
+        get(&format!("{}/documents/api/files", s.url), &[]).status,
+        404
+    );
 }

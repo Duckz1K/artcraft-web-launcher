@@ -124,7 +124,8 @@ function statusBadge(app) {
   return badge;
 }
 function openButton(app) {
-  const href = app.state === "ready" ? safeURL(app.url) : null;
+  // With [documents] on, an app that speaks craft-web-host opens on the account's documents.
+  const href = app.state === "ready" ? safeURL(app.documents_url ?? app.url) : null;
   if (href) return el("a", { class: "open", href }, t("Open"));
   return el("span", { class: "open disabled", "aria-disabled": "true" }, t("Open"));
 }
@@ -158,6 +159,8 @@ function menu(app) {
         t("{name} details", { name: app.name }),
       ),
     );
+  const direct = app.documents_url && app.state === "ready" ? safeURL(app.url) : null;
+  if (direct) items.append(el("a", { href: direct }, t("Open without documents")));
   items.append(...appLinks(app));
   node.append(summary, items);
   node.addEventListener("toggle", () => {
@@ -413,6 +416,11 @@ async function account() {
   if (me.admin_url) {
     admin.href = me.admin_url;
     admin.hidden = false;
+  }
+  if (me.documents_url) {
+    const documents = document.getElementById("account-documents");
+    documents.href = me.documents_url;
+    documents.hidden = false;
   }
   if (me.link_url) {
     const link = document.getElementById("account-link");
