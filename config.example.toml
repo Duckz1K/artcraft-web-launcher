@@ -117,15 +117,16 @@ feed_url = "https://api.storyteller.ai/v1/craft_apps/release_info"
 metadata_url = "https://getartcraft.com/apps"
 interval = "1d"                # at least 1h
 
-[documents]
 # Per-account folders of plain files that the apps open and save through the page hosting them
 # (`craft-web-host`): DIR/<account in lowercase>/<path>. Needs [auth] methods. Mount DIR as a
-# volume the service account can write.
-enabled = false
-dir = "/srv/documents"
-max_file = "1GiB"
+# volume the service account can write. Off by default.
+#
+# [documents]
+# enabled = false
+# dir = "/srv/documents"
+# max_file = "1GiB"
 # Apps opened on the documents from the launcher (their web builds speak craft-web-host).
-apps = ["cadcraft", "deckcraft", "figcraft", "filmcraft", "gridcraft", "pdfcraft", "vectorcraft", "wordcraft"]
+# apps = ["cadcraft", "deckcraft", "figcraft", "filmcraft", "gridcraft", "pdfcraft", "vectorcraft", "wordcraft"]
 
 # Per-app settings. Built-in apps: photocraft, vectorcraft, filmcraft, lightcraft, pdfcraft,
 # effectcraft, designcraft, wordcraft, deckcraft, gridcraft, cadcraft, soundcraft, figcraft,
