@@ -334,6 +334,9 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/auth/options", get(login::options))
         .route("/auth/oidc/login", get(login::oidc_login))
         .route("/auth/oidc/callback", get(login::oidc_callback))
+        .route("/documents/host.js", get(documents::host_js))
+        .route("/documents/{app}", get(documents::host_page_redirect))
+        .route("/documents/{app}/", get(documents::host_page))
         .route("/documents/api/files", get(documents::list))
         .route(
             "/documents/api/file/{*path}",

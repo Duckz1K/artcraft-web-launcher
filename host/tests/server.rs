@@ -2319,6 +2319,63 @@ fn documents_stay_in_each_accounts_folder() {
     );
     assert!(docs.path().join("ana/vectorcraft/Mon logo.svg").exists());
 
+    // The page hosting an app: only for an account, with its own CSRF cookie and the app framed
+    // from the same origin.
+    let anon = get(
+        &format!("{u}/documents/testcraft/?file=a"),
+        &[("Accept", "text/html")],
+    );
+    assert!(
+        anon.status == 303 || anon.status == 302 || anon.status == 401,
+        "{}",
+        anon.status
+    );
+    assert_eq!(
+        get(
+            &format!("{u}/documents/testcraft"),
+            &[("Cookie", ana.as_str())]
+        )
+        .header("location"),
+        Some("testcraft/")
+    );
+    let ana_session = ana.split(';').next().unwrap();
+    let page = get(
+        &format!("{u}/documents/testcraft/"),
+        &[("Cookie", ana_session)],
+    );
+    assert_eq!(page.status, 200);
+    assert!(
+        page.text().contains(r#"data-app="testcraft""#),
+        "{}",
+        page.text()
+    );
+    assert!(page.text().contains(r#"data-name="TestCraft""#));
+    assert_eq!(
+        page.header("content-security-policy"),
+        Some("frame-ancestors 'self'")
+    );
+    let cookie = page
+        .headers
+        .iter()
+        .find(|(k, v)| k.eq_ignore_ascii_case("set-cookie") && v.starts_with("craft_csrf="))
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| panic!("csrf cookie: {:?}", page.headers));
+    assert!(cookie.contains("Path=/documents"), "{cookie}");
+    let js = get(
+        &format!("{u}/documents/host.js"),
+        &[("Cookie", ana.as_str())],
+    );
+    assert_eq!(js.status, 200);
+    assert!(js.text().contains("?host=parent"));
+    assert_eq!(
+        get(
+            &format!("{u}/documents/nosuchcraft/"),
+            &[("Cookie", ana.as_str())]
+        )
+        .status,
+        404
+    );
+
     let h = w(&ana);
     let hs: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
     assert_eq!(

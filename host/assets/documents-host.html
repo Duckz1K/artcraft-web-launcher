@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>{{NAME}}</title>
+<style>
+  @font-face { font-family: Archivo; src: url("../../launcher/fonts/archivo-latin.woff2") format("woff2"); font-weight: 100 900; }
+  :root { color-scheme: light dark; --bg: #f6f6f4; --fg: #1d1d1b; --muted: #6b6b66; --line: #dcdcd6; --warn: #b3261e; --ok: #1f7a45; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1c1c1b; --fg: #ececea; --muted: #a2a29c; --line: #34342f; --warn: #ff8a80; --ok: #6fd69b; } }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 14px/1.4 Archivo, system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 6px 12px; border-bottom: 1px solid var(--line); min-height: 28px; }
+  header a { color: inherit; text-decoration: none; font-weight: 600; }
+  header a:hover { text-decoration: underline; }
+  #file { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #state { color: var(--muted); margin-left: auto; white-space: nowrap; }
+  #state.warn { color: var(--warn); font-weight: 600; }
+  #state.ok { color: var(--ok); }
+  #notice { padding: 8px 12px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  #notice.warn { background: color-mix(in srgb, var(--warn) 14%, var(--bg)); }
+  #notice button, #notice a { font: inherit; color: inherit; }
+  #notice[hidden] { display: none; }
+  iframe { flex: 1; width: 100%; border: 0; }
+</style>
+</head>
+<body data-app="{{APP}}" data-entry="{{ENTRY}}" data-name="{{NAME}}">
+<header>
+  <a href="../" id="back">Documents</a>
+  <span aria-hidden="true">/</span>
+  <span id="file"></span>
+  <span id="state" role="status"></span>
+</header>
+<div id="notice" role="alert" hidden></div>
+<iframe id="app" title="{{NAME}}" allow="fullscreen; clipboard-read; clipboard-write"></iframe>
+<script src="../host.js"></script>
+</body>
+</html>

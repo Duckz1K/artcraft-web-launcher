@@ -25,10 +25,10 @@ use serde::Serialize;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-use crate::auth::csrf_ok;
+use crate::auth::{CSRF_COOKIE, cookie, cookie_secure, csrf_cookie_at, csrf_ok};
 use crate::fsutil::{DIR_MODE, FILE_MODE, fsync_dir, random_hex};
-use crate::login::{Denied, authenticate, ctx};
-use crate::serve::set_common_headers;
+use crate::login::{Denied, authenticate, ctx, denied_page};
+use crate::serve::{redirect, set_common_headers, simple};
 use crate::server::Shared;
 
 /// The most parts a path may have, and bytes a part or a whole path may take.
@@ -452,6 +452,96 @@ async fn copy_body(body: Body, mut out: tokio::fs::File, max: u64) -> Result<(),
     }
     out.sync_all().await?;
     Ok(())
+}
+
+const HOST_HTML: &str = include_str!("../assets/documents-host.html");
+const HOST_JS: &str = include_str!("../assets/documents-host.js");
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// `GET /documents/host.js`: the script of the page hosting an app.
+pub async fn host_js(State(s): State<Arc<Shared>>) -> Response<Body> {
+    if !s.cfg().documents.enabled {
+        return simple(StatusCode::NOT_FOUND, "not found\n");
+    }
+    let mut res = Response::new(Body::from(HOST_JS));
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/javascript; charset=utf-8"),
+    );
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    set_common_headers(&mut res);
+    res
+}
+
+/// `GET /documents/<app>`: to the page with a slash, so its relative links work.
+pub async fn host_page_redirect(UrlPath(app): UrlPath<String>) -> Response<Body> {
+    redirect(StatusCode::MOVED_PERMANENTLY, &format!("{app}/"))
+}
+
+/// `GET /documents/<app>/?file=<path>`: the page that frames the app with `?host=parent`, opens
+/// the file in it and stores what it saves (see `assets/documents-host.js`).
+pub async fn host_page(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    UrlPath(app_id): UrlPath<String>,
+    req: Request,
+) -> Response<Body> {
+    let cfg = s.cfg();
+    let Some(app) = cfg
+        .apps
+        .iter()
+        .find(|a| a.id == app_id)
+        .filter(|a| cfg.documents.enabled && cfg.is_enabled(a))
+    else {
+        return simple(StatusCode::NOT_FOUND, "not found\n");
+    };
+    let headers = req.headers();
+    let c = ctx(&s, headers, peer);
+    match authenticate(&s, headers, &c) {
+        Ok(p) if account_folder(&p.user).is_some() => {}
+        Ok(_) => {
+            return simple(
+                StatusCode::FORBIDDEN,
+                "this account cannot keep documents\n",
+            );
+        }
+        Err(d) => {
+            return denied_page(&s, d, &format!("/documents/{app_id}/"), req.uri().query());
+        }
+    }
+    let html = HOST_HTML
+        .replace("{{APP}}", &html_escape(&app.id))
+        .replace("{{ENTRY}}", &html_escape(&app.entry))
+        .replace("{{NAME}}", &html_escape(&app.name));
+    let mut res = Response::new(Body::from(html));
+    let h = res.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // Only this site may frame the page; the app it frames is on the same origin.
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'self'"),
+    );
+    if cookie(headers, CSRF_COOKIE).is_none_or(|v| v.len() < 32) {
+        let secure = cookie_secure(&cfg.auth, c.https);
+        if let Ok(v) = HeaderValue::from_str(&csrf_cookie_at("/documents", &random_hex(32), secure))
+        {
+            h.append(header::SET_COOKIE, v);
+        }
+    }
+    set_common_headers(&mut res);
+    res
 }
 
 #[cfg(test)]
