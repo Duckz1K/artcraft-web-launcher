@@ -456,6 +456,137 @@ async fn copy_body(body: Body, mut out: tokio::fs::File, max: u64) -> Result<(),
 
 const HOST_HTML: &str = include_str!("../assets/documents-host.html");
 const HOST_JS: &str = include_str!("../assets/documents-host.js");
+const LIST_HTML: &str = include_str!("../assets/documents.html");
+const LIST_JS: &str = include_str!("../assets/documents.js");
+
+/// Whether the launcher opens `app` on the account's documents: documents are on, the app is
+/// enabled, listed in `[documents] apps` and served on this origin (an app on its own origin
+/// keeps its own browser storage and is opened there).
+pub fn hosted(cfg: &crate::config::Config, app: &crate::config::AppConfig) -> bool {
+    cfg.documents.enabled
+        && cfg.is_enabled(app)
+        && app.origin.is_none()
+        && cfg.documents.apps.contains(&app.id)
+}
+
+#[derive(Serialize)]
+struct HostedApp {
+    id: String,
+    name: String,
+    /// Site-relative.
+    icon: Option<String>,
+    color: String,
+}
+
+/// `GET /documents/api/apps`: the apps that open documents, in the launcher's order.
+pub async fn apps(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    if let Err(r) = folder(&s, &headers, peer, false) {
+        return r;
+    }
+    let cfg = s.cfg();
+    let list: Vec<HostedApp> = cfg
+        .apps
+        .iter()
+        .filter(|a| hosted(&cfg, a))
+        .map(|a| HostedApp {
+            id: a.id.clone(),
+            name: a.name.clone(),
+            icon: crate::assets::logo(&a.id),
+            color: a.color.clone(),
+        })
+        .collect();
+    let mut res = Json(serde_json::json!({ "apps": list })).into_response();
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+fn script(body: &'static str) -> Response<Body> {
+    let mut res = Response::new(Body::from(body));
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/javascript; charset=utf-8"),
+    );
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    set_common_headers(&mut res);
+    res
+}
+
+/// A page of the documents for a signed-in account that may keep them, with the CSRF cookie
+/// of `/documents`.
+fn account_page(
+    s: &Shared,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    path: &str,
+    query: Option<&str>,
+    html: String,
+) -> Response<Body> {
+    let c = ctx(s, headers, peer);
+    match authenticate(s, headers, &c) {
+        Ok(p) if account_folder(&p.user).is_some() => {}
+        Ok(_) => {
+            return simple(
+                StatusCode::FORBIDDEN,
+                "this account cannot keep documents\n",
+            );
+        }
+        Err(d) => return denied_page(s, d, path, query),
+    }
+    let mut res = Response::new(Body::from(html));
+    let h = res.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // Only this site may frame the page; an app it frames is on the same origin.
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'self'"),
+    );
+    if cookie(headers, CSRF_COOKIE).is_none_or(|v| v.len() < 32) {
+        let secure = cookie_secure(&s.cfg().auth, c.https);
+        if let Ok(v) = HeaderValue::from_str(&csrf_cookie_at("/documents", &random_hex(32), secure))
+        {
+            h.append(header::SET_COOKIE, v);
+        }
+    }
+    set_common_headers(&mut res);
+    res
+}
+
+/// `GET /documents/`: the account's documents by app.
+pub async fn list_page(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    if !s.cfg().documents.enabled {
+        return simple(StatusCode::NOT_FOUND, "not found\n");
+    }
+    account_page(
+        &s,
+        &headers,
+        peer,
+        "/documents/",
+        None,
+        LIST_HTML.to_string(),
+    )
+}
+
+/// `GET /documents/list.js`.
+pub async fn list_js(State(s): State<Arc<Shared>>) -> Response<Body> {
+    if !s.cfg().documents.enabled {
+        return simple(StatusCode::NOT_FOUND, "not found\n");
+    }
+    script(LIST_JS)
+}
 
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -470,15 +601,7 @@ pub async fn host_js(State(s): State<Arc<Shared>>) -> Response<Body> {
     if !s.cfg().documents.enabled {
         return simple(StatusCode::NOT_FOUND, "not found\n");
     }
-    let mut res = Response::new(Body::from(HOST_JS));
-    res.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/javascript; charset=utf-8"),
-    );
-    res.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    set_common_headers(&mut res);
-    res
+    script(HOST_JS)
 }
 
 /// `GET /documents/<app>`: to the page with a slash, so its relative links work.
@@ -499,49 +622,22 @@ pub async fn host_page(
         .apps
         .iter()
         .find(|a| a.id == app_id)
-        .filter(|a| cfg.documents.enabled && cfg.is_enabled(a))
+        .filter(|a| hosted(&cfg, a))
     else {
         return simple(StatusCode::NOT_FOUND, "not found\n");
     };
-    let headers = req.headers();
-    let c = ctx(&s, headers, peer);
-    match authenticate(&s, headers, &c) {
-        Ok(p) if account_folder(&p.user).is_some() => {}
-        Ok(_) => {
-            return simple(
-                StatusCode::FORBIDDEN,
-                "this account cannot keep documents\n",
-            );
-        }
-        Err(d) => {
-            return denied_page(&s, d, &format!("/documents/{app_id}/"), req.uri().query());
-        }
-    }
     let html = HOST_HTML
         .replace("{{APP}}", &html_escape(&app.id))
         .replace("{{ENTRY}}", &html_escape(&app.entry))
         .replace("{{NAME}}", &html_escape(&app.name));
-    let mut res = Response::new(Body::from(html));
-    let h = res.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    // Only this site may frame the page; the app it frames is on the same origin.
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("frame-ancestors 'self'"),
-    );
-    if cookie(headers, CSRF_COOKIE).is_none_or(|v| v.len() < 32) {
-        let secure = cookie_secure(&cfg.auth, c.https);
-        if let Ok(v) = HeaderValue::from_str(&csrf_cookie_at("/documents", &random_hex(32), secure))
-        {
-            h.append(header::SET_COOKIE, v);
-        }
-    }
-    set_common_headers(&mut res);
-    res
+    account_page(
+        &s,
+        req.headers(),
+        peer,
+        &format!("/documents/{app_id}/"),
+        req.uri().query(),
+        html,
+    )
 }
 
 #[cfg(test)]

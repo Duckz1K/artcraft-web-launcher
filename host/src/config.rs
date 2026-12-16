@@ -261,7 +261,22 @@ pub struct DocumentsSettings {
     pub dir: PathBuf,
     /// The largest file a save may write.
     pub max_file_bytes: u64,
+    /// The apps whose web builds speak the `craft-web-host` messages: their launcher tile opens
+    /// them on the account's documents.
+    pub apps: Vec<String>,
 }
+
+/// The apps whose surveyed web releases (December 2026) have the `craft-web-host` bridge.
+pub const DEFAULT_DOCUMENT_APPS: &[&str] = &[
+    "cadcraft",
+    "deckcraft",
+    "figcraft",
+    "filmcraft",
+    "gridcraft",
+    "pdfcraft",
+    "vectorcraft",
+    "wordcraft",
+];
 
 impl Default for DocumentsSettings {
     fn default() -> Self {
@@ -269,6 +284,10 @@ impl Default for DocumentsSettings {
             enabled: false,
             dir: PathBuf::from("/srv/documents"),
             max_file_bytes: 1 << 30,
+            apps: DEFAULT_DOCUMENT_APPS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         }
     }
 }
@@ -466,6 +485,7 @@ struct RawDocuments {
     enabled: Option<bool>,
     dir: Option<String>,
     max_file: Option<Quantity>,
+    apps: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1370,6 +1390,7 @@ fn build_documents(
             d.max_file_bytes,
             problems,
         ),
+        apps: raw.apps.unwrap_or(d.apps),
     };
     if !documents.enabled {
         return documents;

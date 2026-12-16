@@ -334,6 +334,13 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/auth/options", get(login::options))
         .route("/auth/oidc/login", get(login::oidc_login))
         .route("/auth/oidc/callback", get(login::oidc_callback))
+        .route(
+            "/documents",
+            get(|| async { redirect(StatusCode::MOVED_PERMANENTLY, "documents/") }),
+        )
+        .route("/documents/", get(documents::list_page))
+        .route("/documents/list.js", get(documents::list_js))
+        .route("/documents/api/apps", get(documents::apps))
         .route("/documents/host.js", get(documents::host_js))
         .route("/documents/{app}", get(documents::host_page_redirect))
         .route("/documents/{app}/", get(documents::host_page))

@@ -2209,7 +2209,7 @@ fn documents_stay_in_each_accounts_folder() {
     let e = installed_env(
         &gh,
         &format!(
-            "[auth]\nmethods = [\"local\"]\napps = \"signed-in\"\n[documents]\nenabled = true\ndir = {:?}\nmax_file = 64\n",
+            "[auth]\nmethods = [\"local\"]\napps = \"signed-in\"\n[documents]\nenabled = true\ndir = {:?}\nmax_file = 64\napps = [\"testcraft\"]\n",
             docs.path().display().to_string()
         ),
     );
@@ -2375,6 +2375,36 @@ fn documents_stay_in_each_accounts_folder() {
         .status,
         404
     );
+
+    // The list page, the apps that open documents, and where the launcher sends them.
+    let list = get(&format!("{u}/documents/"), &[("Cookie", ana_session)]);
+    assert_eq!(list.status, 200);
+    assert!(list.text().contains("list.js"));
+    assert_eq!(
+        get(
+            &format!("{u}/documents/list.js"),
+            &[("Cookie", ana_session)]
+        )
+        .status,
+        200
+    );
+    let apps = json_body(&get(&api("apps"), &[("Cookie", ana_session)]));
+    assert_eq!(apps["apps"][0]["id"], "testcraft");
+    assert_eq!(apps["apps"].as_array().unwrap().len(), 1);
+    let status = json_body(&get(
+        &format!("{u}/status.json"),
+        &[("Cookie", ana_session)],
+    ));
+    let testcraft = status["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "testcraft")
+        .unwrap();
+    assert_eq!(testcraft["documents_url"], "documents/testcraft/");
+    assert_eq!(testcraft["url"], "testcraft/");
+    let me = json_body(&get(&format!("{u}/auth/me"), &[("Cookie", ana_session)]));
+    assert_eq!(me["documents_url"], "documents/");
 
     let h = w(&ana);
     let hs: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();

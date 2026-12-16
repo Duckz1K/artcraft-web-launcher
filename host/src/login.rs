@@ -612,6 +612,8 @@ struct Me {
     can_logout: bool,
     /// Site-relative URL of the admin interface when this account may use it here.
     admin_url: Option<String>,
+    /// Site-relative URL of the account's documents, when `[documents]` is on.
+    documents_url: Option<String>,
     /// Site-relative URL that links the provider identity to this account, when possible.
     link_url: Option<String>,
     link_name: Option<String>,
@@ -638,6 +640,9 @@ pub async fn me(
                 .as_ref()
                 .filter(|_| unlinked && s.cfg().auth.sign_in.oidc())
                 .map(|o| o.settings().name.clone());
+            let documents_url = (s.cfg().documents.enabled
+                && crate::documents::account_folder(&p.user).is_some())
+            .then(|| "documents/".to_string());
             let me = Me {
                 can_logout: s.cfg().auth.sign_in.has_sessions(),
                 link_url: link_name
@@ -648,6 +653,7 @@ pub async fn me(
                 role: p.role.name(),
                 method: p.method,
                 admin_url,
+                documents_url,
             };
             json(StatusCode::OK, serde_json::to_value(me).unwrap_or_default())
         }
