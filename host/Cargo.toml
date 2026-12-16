@@ -11,6 +11,7 @@ base64 = "0.23.1"
 brotli = "9.0.0"
 clap = { version = "4.6.7", features = ["derive"] }
 flate2 = "1.1.10"
+http-body-util = "0.1.5"
 libc = "0.2.190"
 log = { version = "0.4.34", features = ["std"] }
 parking_lot = "0.12.5"

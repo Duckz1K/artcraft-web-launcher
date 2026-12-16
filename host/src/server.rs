@@ -12,12 +12,13 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderValue, Method, Response, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 
 use crate::activity::Activity;
 use crate::admin::{self, Jobs};
 use crate::auth::{Sessions, Throttle, request_host};
 use crate::config::{AppConfig, Config, LiveConfig};
+use crate::documents;
 use crate::layout::{self, MARKER, valid_release_name};
 use crate::login;
 use crate::oidc::Oidc;
@@ -333,6 +334,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/auth/options", get(login::options))
         .route("/auth/oidc/login", get(login::oidc_login))
         .route("/auth/oidc/callback", get(login::oidc_callback))
+        .route("/documents/api/files", get(documents::list))
+        .route(
+            "/documents/api/file/{*path}",
+            any(documents::file).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route("/admin", get(admin::root_redirect))
         .route("/admin/", get(admin::index))
         .route("/admin/api/status", get(admin::api_status))
