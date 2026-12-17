@@ -17,11 +17,11 @@ use std::time::UNIX_EPOCH;
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
+use axum::extract::{ConnectInfo, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
@@ -37,6 +37,9 @@ const MAX_PART_BYTES: usize = 255;
 const MAX_PATH_BYTES: usize = 1024;
 /// The most files a listing returns.
 pub const MAX_LISTED: usize = 10_000;
+/// The most files and folders a search returns, and entries it looks at.
+pub const MAX_FOUND: usize = 500;
+const MAX_SEARCHED: usize = 200_000;
 const REFUSED_CHARS: &[char] = &['\\', ':', '*', '?', '"', '<', '>', '|'];
 
 /// The parts of a relative document path, or `None` when it is not one a person could name.
@@ -202,6 +205,47 @@ fn entry(path: String, meta: &fs::Metadata) -> Entry {
     }
 }
 
+/// A folder in a listing, with the number of files and folders it holds (`None` when it could
+/// not be read).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct SubFolder {
+    pub path: String,
+    pub items: Option<usize>,
+}
+
+/// The folders and files of one folder, or those a search found.
+#[derive(Debug, Serialize, Default)]
+pub struct Listing {
+    pub folders: Vec<SubFolder>,
+    pub files: Vec<Entry>,
+    pub truncated: bool,
+}
+
+/// Sort by name the way a person reads a listing: case aside, then as written.
+fn by_name(a: &str, b: &str) -> std::cmp::Ordering {
+    a.to_lowercase()
+        .cmp(&b.to_lowercase())
+        .then_with(|| a.cmp(b))
+}
+
+/// The visible files and folders of a directory: names a person could give, no symbolic links.
+fn visible(dir: &Path) -> io::Result<impl Iterator<Item = (String, PathBuf, fs::Metadata)>> {
+    Ok(fs::read_dir(dir)?.filter_map(|item| {
+        let item = item.ok()?;
+        let name = item.file_name().to_string_lossy().into_owned();
+        clean_part(&name)?;
+        let meta = item.metadata().ok()?;
+        (meta.is_dir() || meta.is_file()).then(|| (name, item.path(), meta))
+    }))
+}
+
+fn sub_folder(path: String, dir: &Path) -> SubFolder {
+    SubFolder {
+        path,
+        items: visible(dir).ok().map(Iterator::count),
+    }
+}
+
 impl Folder {
     pub fn new(base: &Path, account: &str) -> Self {
         Self {
@@ -259,6 +303,97 @@ impl Folder {
             }
         }
         out.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(out)
+    }
+
+    /// A folder by its relative path, `""` for the account's own.
+    fn dir(&self, rel: &str) -> Result<PathBuf, DocError> {
+        if rel.is_empty() {
+            return Ok(self.root.clone());
+        }
+        let (p, _) = self.resolve(rel)?;
+        match fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => Ok(p),
+            Ok(_) => Err(DocError::NotFound),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(DocError::NotFound),
+            Err(e) => Err(at(&p)(e)),
+        }
+    }
+
+    /// The folders and files directly in a folder, each sorted by name, at most [`MAX_LISTED`]
+    /// in all. The account's own folder, missing, is an empty one.
+    pub fn list_dir(&self, rel: &str) -> Result<Listing, DocError> {
+        let dir = self.dir(rel)?;
+        let items = match visible(&dir) {
+            Ok(items) => items,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && rel.is_empty() => {
+                return Ok(Listing::default());
+            }
+            Err(e) => return Err(at(&dir)(e)),
+        };
+        let prefix = if rel.is_empty() {
+            String::new()
+        } else {
+            format!("{rel}/")
+        };
+        let mut out = Listing::default();
+        for (name, path, meta) in items {
+            if out.folders.len() + out.files.len() >= MAX_LISTED {
+                out.truncated = true;
+                break;
+            }
+            if meta.is_dir() {
+                out.folders
+                    .push(sub_folder(format!("{prefix}{name}"), &path));
+            } else {
+                out.files.push(entry(format!("{prefix}{name}"), &meta));
+            }
+        }
+        out.folders.sort_by(|a, b| by_name(&a.path, &b.path));
+        out.files.sort_by(|a, b| by_name(&a.path, &b.path));
+        Ok(out)
+    }
+
+    /// The folders and files in a folder and below whose name holds `query`, case aside, at most
+    /// [`MAX_FOUND`], sorted by path. A search that stops early says so.
+    pub fn search(&self, rel: &str, query: &str) -> Result<Listing, DocError> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() || needle.len() > MAX_PART_BYTES {
+            return Err(DocError::BadPath);
+        }
+        let start = self.dir(rel)?;
+        let mut out = Listing::default();
+        let mut seen = 0usize;
+        let base = if rel.is_empty() {
+            String::new()
+        } else {
+            format!("{rel}/")
+        };
+        let mut stack = vec![(start, base, 0usize)];
+        'walk: while let Some((dir, prefix, depth)) = stack.pop() {
+            let Ok(items) = visible(&dir) else { continue };
+            for (name, path, meta) in items {
+                seen += 1;
+                if seen > MAX_SEARCHED || out.folders.len() + out.files.len() >= MAX_FOUND {
+                    out.truncated = true;
+                    break 'walk;
+                }
+                let rel = format!("{prefix}{name}");
+                let hit = name.to_lowercase().contains(&needle);
+                if meta.is_dir() {
+                    if hit {
+                        out.folders.push(sub_folder(rel.clone(), &path));
+                    }
+                    if depth + 1 < MAX_DEPTH {
+                        stack.push((path, format!("{rel}/"), depth + 1));
+                    }
+                } else if hit {
+                    out.files.push(entry(rel, &meta));
+                }
+            }
+        }
+        out.folders.sort_by(|a, b| by_name(&a.path, &b.path));
+        out.files.sort_by(|a, b| by_name(&a.path, &b.path));
         Ok(out)
     }
 
@@ -427,23 +562,44 @@ fn folder(
     Ok(Folder::new(&cfg.documents.dir, &name))
 }
 
-/// `GET /documents/api/files`: the account's files.
+#[derive(Deserialize)]
+pub struct ListQuery {
+    dir: Option<String>,
+    q: Option<String>,
+}
+
+/// `GET /documents/api/files`: every file of the account; with `dir` (`""` for the account's
+/// own folder), the folders and files directly in that folder; with `q`, those in it and below
+/// whose name holds `q`.
 pub async fn list(
     State(s): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(query): Query<ListQuery>,
     headers: HeaderMap,
 ) -> Response<Body> {
     let f = match folder(&s, &headers, peer, false) {
         Ok(f) => f,
         Err(r) => return r,
     };
-    match tokio::task::spawn_blocking(move || f.list()).await {
-        Ok(Ok(entries)) => {
-            let mut res = Json(serde_json::json!({
-                "files": entries,
-                "truncated": entries.len() >= MAX_LISTED,
-            }))
-            .into_response();
+    let result = tokio::task::spawn_blocking(move || {
+        let listed = query.dir.is_some();
+        let dir = query.dir.unwrap_or_default();
+        let dir = dir.trim_matches('/');
+        match (query.q, listed) {
+            (Some(q), _) => f.search(dir, &q).map(|l| serde_json::json!(l)),
+            (None, true) => f.list_dir(dir).map(|l| serde_json::json!(l)),
+            (None, false) => f.list().map(|entries| {
+                serde_json::json!({
+                    "files": entries,
+                    "truncated": entries.len() >= MAX_LISTED,
+                })
+            }),
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(body)) => {
+            let mut res = Json(body).into_response();
             res.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             res
@@ -808,6 +964,85 @@ mod tests {
             retire_account_folder(&dir.path().join("none"), "bob").unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn a_folder_lists_its_own_folders_and_files_and_a_search_looks_below() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ana");
+        for p in ["Duck/Musique/Pochettes", "Duck/Vide", "Vince"] {
+            fs::create_dir_all(root.join(p)).unwrap();
+        }
+        for (p, data) in [
+            ("Duck/Musique/Paroles.docx", "a"),
+            ("Duck/Musique/budget.xlsx", "bb"),
+            ("Duck/Musique/Pochettes/Recto.png", "c"),
+            ("Duck/Musique/.cache", "hidden"),
+            ("Duck/notes musique.txt", "d"),
+            ("Vince/Lettre.docx", "e"),
+        ] {
+            fs::write(root.join(p), data).unwrap();
+        }
+        std::os::unix::fs::symlink(dir.path(), root.join("Duck/out")).unwrap();
+        let f = Folder::new(dir.path(), "ana");
+
+        let top = f.list_dir("").unwrap();
+        let folders: Vec<_> = top
+            .folders
+            .iter()
+            .map(|d| (d.path.as_str(), d.items))
+            .collect();
+        assert_eq!(folders, [("Duck", Some(3)), ("Vince", Some(1))]);
+        assert!(top.files.is_empty() && !top.truncated);
+
+        let music = f.list_dir("Duck/Musique").unwrap();
+        let folders: Vec<_> = music.folders.iter().map(|d| d.path.as_str()).collect();
+        let files: Vec<_> = music
+            .files
+            .iter()
+            .map(|e| (e.path.as_str(), e.size))
+            .collect();
+        assert_eq!(folders, ["Duck/Musique/Pochettes"]);
+        assert_eq!(
+            files,
+            [
+                ("Duck/Musique/budget.xlsx", 2),
+                ("Duck/Musique/Paroles.docx", 1)
+            ]
+        );
+
+        assert_eq!(f.list_dir("Duck/out").unwrap_err(), DocError::Conflict);
+        assert_eq!(f.list_dir("Duck/Missing").unwrap_err(), DocError::NotFound);
+        assert_eq!(
+            f.list_dir("Vince/Lettre.docx").unwrap_err(),
+            DocError::NotFound
+        );
+        assert_eq!(f.list_dir("../ana").unwrap_err(), DocError::BadPath);
+        assert!(
+            Folder::new(dir.path(), "nobody")
+                .list_dir("")
+                .unwrap()
+                .files
+                .is_empty()
+        );
+
+        let found = f.search("", "MUSIQUE").unwrap();
+        let folders: Vec<_> = found.folders.iter().map(|d| d.path.as_str()).collect();
+        let files: Vec<_> = found.files.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(folders, ["Duck/Musique"]);
+        assert_eq!(files, ["Duck/notes musique.txt"]);
+        let found = f.search("Duck/Musique", "o").unwrap();
+        let files: Vec<_> = found.files.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            files,
+            [
+                "Duck/Musique/Paroles.docx",
+                "Duck/Musique/Pochettes/Recto.png"
+            ]
+        );
+        assert_eq!(found.folders.len(), 1);
+        assert!(f.search("", "out").unwrap().files.is_empty());
+        assert_eq!(f.search("", "  ").unwrap_err(), DocError::BadPath);
     }
 
     #[test]

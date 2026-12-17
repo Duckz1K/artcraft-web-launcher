@@ -2454,6 +2454,34 @@ fn documents_stay_in_each_accounts_folder() {
         "another account cannot rename Ana's files"
     );
 
+    // One folder at a time, and a search by name below a folder.
+    let ana_h = [("Cookie", ana.as_str())];
+    let top = get(&api("files?dir="), &ana_h);
+    assert_eq!(top.status, 200, "{}", top.text());
+    let top = json_body(&top);
+    assert_eq!(top["folders"][0]["path"], "vectorcraft");
+    assert_eq!(top["files"].as_array().unwrap().len(), 0);
+    let inner = json_body(&get(&api("files?dir=vectorcraft"), &ana_h));
+    assert!(inner["folders"].as_array().unwrap().is_empty());
+    assert!(
+        inner["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "vectorcraft/Logo 2.svg")
+    );
+    let found = json_body(&get(&api("files?dir=&q=logo%202"), &ana_h));
+    assert_eq!(found["files"][0]["path"], "vectorcraft/Logo 2.svg");
+    assert_eq!(found["files"].as_array().unwrap().len(), 1);
+    assert_eq!(get(&api("files?dir=..%2Fbo"), &ana_h).status, 400);
+    assert_eq!(get(&api("files?dir=nothing-here"), &ana_h).status, 404);
+    let bo_h = [("Cookie", bo.as_str())];
+    let bo_found = json_body(&get(&api("files?q=logo"), &bo_h));
+    assert!(
+        bo_found["files"].as_array().unwrap().is_empty(),
+        "a search stays in the account's own folder"
+    );
+
     assert_eq!(
         request("DELETE", &api("file/vectorcraft/Mon%20logo.svg"), &hs, None).status,
         204
