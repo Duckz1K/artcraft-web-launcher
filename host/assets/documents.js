@@ -8,12 +8,14 @@
   const fr = (navigator.language || "").toLowerCase().startsWith("fr");
   const T = fr ? {
     launcher: "Lanceur", newDoc: "Nouveau", import: "Importer…", open: "Ouvrir", download: "Télécharger",
+    rename: "Renommer", renamePrompt: "Nouveau nom :", exists: (n) => `« ${n} » existe déjà.`,
     remove: "Supprimer", openWith: "Ouvrir avec…", others: "Autres fichiers", empty: "Aucun document.",
     confirmDelete: (n) => `Supprimer définitivement « ${n} » ?`, failed: "L'opération a échoué :",
     imported: (n) => `Importé : ${n}`, truncated: "La liste est tronquée : trop de fichiers.",
     dropHint: "Déposez des fichiers ici pour les importer.",
   } : {
     launcher: "Launcher", newDoc: "New", import: "Import…", open: "Open", download: "Download",
+    rename: "Rename", renamePrompt: "New name:", exists: (n) => `"${n}" already exists.`,
     remove: "Delete", openWith: "Open with…", others: "Other files", empty: "No documents.",
     confirmDelete: (n) => `Delete "${n}" for good?`, failed: "The operation failed:",
     imported: (n) => `Imported: ${n}`, truncated: "The list is cut short: too many files.",
@@ -84,6 +86,24 @@
     load();
   }
 
+  async function rename(path) {
+    const slash = path.lastIndexOf("/");
+    const dir = path.slice(0, slash + 1), old = path.slice(slash + 1);
+    const answer = prompt(T.renamePrompt, old);
+    if (answer === null) return;
+    const name = cleanName(answer);
+    if (name === old) return;
+    const r = await fetch(apiPath(path), {
+      method: "POST", credentials: "same-origin",
+      headers: { "X-Craft-CSRF": csrf(), "Content-Type": "application/json" },
+      body: JSON.stringify({ to: dir + name }),
+    });
+    if (r.status === 409) notice(T.exists(name));
+    else if (!r.ok) notice(`${T.failed} ${path} (${await reason(r)})`);
+    else notice("");
+    load();
+  }
+
   function row(file, shown, apps, app) {
     const name = app
       ? el("a", { href: hostURL(app, file.path) }, shown)
@@ -97,6 +117,7 @@
     }
     actions.append(
       el("a", { href: apiPath(file.path), download: file.path.slice(file.path.lastIndexOf("/") + 1) }, T.download),
+      el("button", { type: "button", onclick: () => rename(file.path) }, T.rename),
       el("button", { type: "button", class: "danger", onclick: () => remove(file.path) }, T.remove),
     );
     return el("tr", {},

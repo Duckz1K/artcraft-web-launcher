@@ -23,6 +23,16 @@
   #notice button, #notice a { font: inherit; color: inherit; }
   #notice[hidden] { display: none; }
   iframe { flex: 1; width: 100%; border: 0; }
+  dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); padding: 16px 18px; min-width: min(420px, 90vw); }
+  dialog::backdrop { background: rgb(0 0 0 / 35%); }
+  dialog h2 { font-size: 16px; margin: 0 0 12px; }
+  dialog .row { display: flex; align-items: center; gap: 6px; }
+  dialog input { flex: 1; font: inherit; padding: 5px 7px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: inherit; }
+  dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  dialog button { font: inherit; padding: 5px 12px; }
+  #save-message { margin: 10px 0 0; min-height: 1em; }
+  #save-message.warn { color: var(--warn); }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body data-app="{{APP}}" data-entry="{{ENTRY}}" data-name="{{NAME}}">
@@ -33,6 +43,14 @@
   <span id="state" role="status"></span>
 </header>
 <div id="notice" role="alert" hidden></div>
+<dialog id="save-dialog">
+  <form method="dialog">
+    <h2 id="save-title"></h2>
+    <label class="row"><span id="save-label"></span><input type="text" autocomplete="off" spellcheck="false"><span id="save-ext"></span></label>
+    <p id="save-message" role="alert"></p>
+    <div class="buttons"><button type="button" id="save-cancel"></button><button type="submit" id="save-ok"></button></div>
+  </form>
+</dialog>
 <iframe id="app" title="{{NAME}}" allow="fullscreen; clipboard-read; clipboard-write"></iframe>
 <script src="../host.js"></script>
 </body>

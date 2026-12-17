@@ -320,6 +320,41 @@ impl Folder {
         result
     }
 
+    /// Give a file another path in the folder, never replacing a file that is there.
+    pub fn rename(&self, from: &str, to: &str) -> Result<Entry, DocError> {
+        let src = self.file(from)?;
+        let (dest, parts) = self.resolve(to)?;
+        if dest == src {
+            return Ok(entry(
+                parts.join("/"),
+                &fs::metadata(&dest).map_err(at(&dest))?,
+            ));
+        }
+        if fs::symlink_metadata(&dest).is_ok() {
+            return Err(DocError::Conflict);
+        }
+        let dir = dest.parent().expect("a resolved path has a parent");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(DIR_MODE)
+            .create(dir)
+            .map_err(at(dir))?;
+        // A part made a folder above may have raced with a link; check again.
+        self.resolve(&parts.join("/"))?;
+        // A link fails if the name exists meanwhile, so nothing is ever replaced.
+        fs::hard_link(&src, &dest).map_err(at(&dest))?;
+        fs::remove_file(&src).map_err(at(&src))?;
+        fsync_dir(dir).map_err(at(dir))?;
+        let from_dir = src.parent().unwrap();
+        if from_dir != dir {
+            fsync_dir(from_dir).map_err(at(from_dir))?;
+        }
+        Ok(entry(
+            parts.join("/"),
+            &fs::metadata(&dest).map_err(at(&dest))?,
+        ))
+    }
+
     pub fn delete(&self, rel: &str) -> Result<(), DocError> {
         let p = self.file(rel)?;
         fs::remove_file(&p).map_err(at(&p))?;
@@ -446,6 +481,25 @@ pub async fn file(
                 create_only,
             )
             .await
+        }
+        // POST {"to": "<path>"}: rename, never over an existing file.
+        Method::POST => {
+            let to = match axum::body::to_bytes(req.into_body(), 4096)
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .and_then(|v| v.get("to").and_then(|t| t.as_str()).map(str::to_owned))
+            {
+                Some(to) => to,
+                None => {
+                    return json_error(StatusCode::BAD_REQUEST, "expected {\"to\": \"<path>\"}");
+                }
+            };
+            match tokio::task::spawn_blocking(move || f.rename(&rel, &to)).await {
+                Ok(Ok(entry)) => (StatusCode::OK, Json(entry)).into_response(),
+                Ok(Err(e)) => doc_error(e),
+                Err(e) => doc_error(DocError::Io(e.to_string())),
+            }
         }
         Method::DELETE => match tokio::task::spawn_blocking(move || f.delete(&rel)).await {
             Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
@@ -754,6 +808,51 @@ mod tests {
             retire_account_folder(&dir.path().join("none"), "bob").unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn renaming_moves_a_file_and_never_replaces_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Folder::new(dir.path(), "ana");
+        for (rel, data) in [
+            ("wordcraft/Your Name.docx", "a"),
+            ("wordcraft/Lettre.docx", "b"),
+        ] {
+            let (tmp, _) = f.temp_for(rel).unwrap();
+            fs::write(&tmp, data).unwrap();
+            f.commit(&tmp, rel, true).unwrap();
+        }
+        assert_eq!(
+            f.rename("wordcraft/Your Name.docx", "wordcraft/Lettre.docx"),
+            Err(DocError::Conflict)
+        );
+        assert_eq!(
+            f.rename("wordcraft/missing.docx", "wordcraft/x.docx"),
+            Err(DocError::NotFound)
+        );
+        assert_eq!(
+            f.rename("wordcraft/Your Name.docx", "../escape.docx"),
+            Err(DocError::BadPath)
+        );
+        let e = f
+            .rename("wordcraft/Your Name.docx", "wordcraft/Candidature.docx")
+            .unwrap();
+        assert_eq!(e.path, "wordcraft/Candidature.docx");
+        let names: Vec<_> = f.list().unwrap().into_iter().map(|e| e.path).collect();
+        assert_eq!(
+            names,
+            ["wordcraft/Candidature.docx", "wordcraft/Lettre.docx"]
+        );
+        assert_eq!(
+            fs::read(dir.path().join("ana/wordcraft/Lettre.docx")).unwrap(),
+            b"b"
+        );
+        // Into a new folder, and onto itself.
+        f.rename("wordcraft/Candidature.docx", "archives/Candidature.docx")
+            .unwrap();
+        f.rename("archives/Candidature.docx", "archives/Candidature.docx")
+            .unwrap();
+        assert!(dir.path().join("ana/archives/Candidature.docx").is_file());
     }
 
     #[test]

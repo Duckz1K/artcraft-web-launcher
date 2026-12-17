@@ -3,10 +3,14 @@
 // version 1). Files the page opens come from /documents/api; every file the app saves or
 // exports is written back there.
 //
-// Where a save goes: the folder of the opened document (or the app's own folder for a new one),
-// under the name the app gives. A name this page wrote during the visit is written again in
-// place; any other existing file is never replaced: the save gets a numbered name instead and
-// the page says so. A save that is not an export (Save, Save As) makes that file the document.
+// Where a save goes, in the folder of the opened document (the app's own folder for a new one):
+// - Save As (saveAs: true), the first Save of a document that has no file yet, and a Save under a
+//   name this page does not know ask for a name in a dialog, the app's extension kept; an existing
+//   file other than the document's own is replaced only once the person confirms it.
+// - A Save under a name the page already wrote (or opened) during the visit writes that file again.
+// - An export (export: true) gets its own file; a name that is taken gets a number.
+// A save that is not an export makes that file the document. A save that is cancelled or fails
+// stays in the page, to be saved again or downloaded, and leaving the page warns about it.
 (function () {
   "use strict";
 
@@ -26,14 +30,20 @@
     retry: "Réessayer", download: "Télécharger", renamed: (a, b) => `« ${a} » existait déjà : enregistré sous « ${b} ».`,
     exported: (n) => `Exporté : ${n}`, openFailed: "Impossible d'ouvrir", noBridge: "L'application ne répond pas à la page des documents.",
     direct: "Ouvrir l'application directement", appError: "L'application signale :", handoff: (n) => `« ${n} » est destiné à une autre application.`,
-    pending: "Un enregistrement a échoué : téléchargez-le avant de quitter.",
+    pending: "Document non enregistré : enregistrez-le ou téléchargez-le avant de quitter.",
+    saveTitle: "Enregistrer sous", nameLabel: "Nom", save: "Enregistrer", cancel: "Annuler",
+    exists: (n) => `« ${n} » existe déjà. Le remplacer ?`, replace: "Remplacer", otherName: "Choisir un autre nom",
+    notSaved: (n) => `« ${n} » n'est pas enregistré.`, saveAgain: "Enregistrer…", emptyName: "Indiquez un nom.",
   } : {
     untitled: "New document", saved: "Saved", unsaved: "Unsaved changes",
     saving: "Saving…", opening: "Opening…", failedSave: "Could not save",
     retry: "Retry", download: "Download", renamed: (a, b) => `"${a}" already existed: saved as "${b}".`,
     exported: (n) => `Exported: ${n}`, openFailed: "Could not open", noBridge: "The app does not answer the documents page.",
     direct: "Open the app directly", appError: "The app reports:", handoff: (n) => `"${n}" belongs to another app.`,
-    pending: "A save failed: download it before leaving.",
+    pending: "Unsaved document: save or download it before leaving.",
+    saveTitle: "Save as", nameLabel: "Name", save: "Save", cancel: "Cancel",
+    exists: (n) => `"${n}" already exists. Replace it?`, replace: "Replace", otherName: "Choose another name",
+    notSaved: (n) => `"${n}" is not saved.`, saveAgain: "Save…", emptyName: "Enter a name.",
   };
   document.documentElement.lang = fr ? "fr" : "en";
   document.getElementById("back").textContent = "Documents";
@@ -41,7 +51,7 @@
   const params = new URLSearchParams(location.search);
   let current = params.get("file"); // path in the account's folder, or null for a new document
   const folder = current && current.includes("/") ? current.slice(0, current.lastIndexOf("/")) : (current ? "" : app);
-  const written = new Map(); // name the app saved under -> path this page wrote
+  const written = new Map(); // name the app saved under -> path this page wrote (or opened)
   if (current) written.set(baseName(current), current);
   let dirty = false, ready = false, busy = 0, lastState = "";
   const failures = new Set();
@@ -68,10 +78,15 @@
     while (new TextEncoder().encode(n).length > 255) n = n.slice(0, -1);
     return n;
   }
-  function numbered(name, i) {
+  function splitExt(name) {
     const dot = name.lastIndexOf(".");
-    return dot > 0 ? `${name.slice(0, dot)} (${i})${name.slice(dot)}` : `${name} (${i})`;
+    return dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
   }
+  function numbered(name, i) {
+    const [stem, ext] = splitExt(name);
+    return `${stem} (${i})${ext}`;
+  }
+  function folderOf(path) { return path && path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ""; }
 
   function render() {
     const name = current ? baseName(current) : T.untitled;
@@ -112,21 +127,98 @@
     return fetch(apiPath(path), { method: "PUT", headers, body: blob, credentials: "same-origin" });
   }
 
-  // Store one file the app saved; resolves to the path written or throws.
-  async function store(name, blob) {
-    if (written.has(name)) {
-      const path = written.get(name);
-      const r = await put(path, blob, false);
-      if (!r.ok) throw new Error(await reason(r));
-      return path;
+  // Write a file; throws with the server's reason.
+  async function write(path, blob, createOnly) {
+    const r = await put(path, blob, createOnly);
+    if (!r.ok) {
+      const e = new Error(await reason(r));
+      e.status = r.status;
+      throw e;
     }
+    return path;
+  }
+
+  // An export: a file of its own, numbered when the name is taken; resolves to the path.
+  async function storeExport(name, blob) {
+    if (written.has(name)) return write(written.get(name), blob, false);
     for (let i = 1; i < 100; i++) {
-      const path = join(folder, i === 1 ? name : numbered(name, i));
-      const r = await put(path, blob, true);
-      if (r.ok) return path;
-      if (r.status !== 409) throw new Error(await reason(r));
+      try {
+        return await write(join(folder, i === 1 ? name : numbered(name, i)), blob, true);
+      } catch (e) {
+        if (e.status !== 409) throw e;
+      }
     }
     throw new Error("409");
+  }
+
+  // Ask for a name (the extension kept) and write there; resolves to the path, or null when the
+  // person cancels. An existing file other than the document's own is replaced only on request.
+  async function saveAsDialog(suggested, blob) {
+    const [stem, ext] = splitExt(suggested);
+    const dir = current ? folderOf(current) : folder;
+    let value = stem, message = "";
+    for (;;) {
+      const chosen = await askName(value, ext, message);
+      if (chosen === null) return null;
+      value = chosen;
+      const name = cleanName(chosen.trim() + ext);
+      if (!chosen.trim()) { message = T.emptyName; continue; }
+      const path = join(dir, name);
+      if (path === current) return write(path, blob, false);
+      try {
+        return await write(path, blob, true);
+      } catch (e) {
+        if (e.status !== 409) throw e;
+      }
+      if (await confirmReplace(name)) return write(path, blob, false);
+      message = "";
+    }
+  }
+
+  const dialog = document.getElementById("save-dialog");
+  const dialogForm = dialog.querySelector("form");
+  const dialogInput = dialog.querySelector("input");
+  const dialogExt = document.getElementById("save-ext");
+  const dialogMsg = document.getElementById("save-message");
+  const dialogOk = document.getElementById("save-ok");
+  const dialogCancel = document.getElementById("save-cancel");
+  document.getElementById("save-title").textContent = T.saveTitle;
+  document.getElementById("save-label").textContent = T.nameLabel;
+
+  function showDialog(setup) {
+    return new Promise((resolve) => {
+      setup();
+      const done = (v) => {
+        dialogForm.onsubmit = null; dialogCancel.onclick = null; dialog.oncancel = null;
+        dialog.close();
+        frame.focus();
+        resolve(v);
+      };
+      dialogForm.onsubmit = (ev) => { ev.preventDefault(); done(true); };
+      dialogCancel.onclick = () => done(false);
+      dialog.oncancel = (ev) => { ev.preventDefault(); done(false); };
+      dialog.showModal();
+    });
+  }
+  async function askName(value, ext, message) {
+    const ok = await showDialog(() => {
+      dialogInput.hidden = false; dialogExt.hidden = !ext;
+      document.getElementById("save-label").hidden = false;
+      dialogInput.value = value; dialogExt.textContent = ext;
+      dialogMsg.textContent = message; dialogMsg.className = message ? "warn" : "";
+      dialogOk.textContent = T.save; dialogCancel.textContent = T.cancel;
+      setTimeout(() => { dialogInput.focus(); dialogInput.select(); }, 0);
+    });
+    return ok ? dialogInput.value : null;
+  }
+  async function confirmReplace(name) {
+    return showDialog(() => {
+      dialogInput.hidden = true; dialogExt.hidden = true;
+      document.getElementById("save-label").hidden = true;
+      dialogMsg.textContent = T.exists(name); dialogMsg.className = "warn";
+      dialogOk.textContent = T.replace; dialogCancel.textContent = T.otherName;
+      setTimeout(() => dialogOk.focus(), 0);
+    });
   }
   async function reason(r) {
     try { return (await r.json()).error || String(r.status); } catch (_) { return String(r.status); }
@@ -145,7 +237,30 @@
     const isExport = m.export === true;
     busy++; render();
     try {
-      const path = await store(name, blob);
+      let path;
+      if (isExport) path = await storeExport(name, blob);
+      else if (m.saveAs !== true && written.has(name)) path = await write(written.get(name), blob, false);
+      else {
+        // Save As, a document with no file yet, or a name this page does not know: ask. Suggest
+        // the document's own name when it has a file the app's name stands for (or the name is
+        // unknown), with the extension the app gave; otherwise the app's name.
+        const own = current && (m.saveAs !== true || written.get(name) === current);
+        const suggested = own ? splitExt(baseName(current))[0] + splitExt(name)[1] : name;
+        busy--; render();
+        try {
+          path = await saveAsDialog(suggested, blob);
+        } finally {
+          busy++; render();
+        }
+        if (path === null) {
+          failures.add(name);
+          notice(T.notSaved(name), [
+            button(T.saveAgain, () => { notice(""); queue(() => save(Object.assign({}, m, { saveAs: true }))); }),
+            downloadLink(blob, name),
+          ], true);
+          return;
+        }
+      }
       written.set(name, path);
       failures.delete(name);
       if (!isExport) {
@@ -156,7 +271,7 @@
       }
       if (m.id !== undefined && m.id !== null) post("saved", { id: m.id });
       lastState = isExport ? T.exported(baseName(path)) : T.saved;
-      if (baseName(path) !== name) notice(T.renamed(name, baseName(path)), [], false);
+      if (isExport && baseName(path) !== name) notice(T.renamed(name, baseName(path)), [], false);
       else if (!failures.size) notice("");
     } catch (e) {
       failures.add(name);
