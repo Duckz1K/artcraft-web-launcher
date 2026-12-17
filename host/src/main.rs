@@ -416,8 +416,23 @@ fn user_command(cfg: &Config, action: UserCommand) -> Result<ExitCode, String> {
             println!("{name}: linked identity removed; existing sessions end");
         }
         UserCommand::Delete { name } => {
-            db.delete(find(&name)?).map_err(e)?;
+            let id = find(&name)?;
+            let dir = &cfg.documents.dir;
+            let moved = craft_host::documents::retire_account_folder(dir, &name).map_err(|err| {
+                format!("{err}; the account's document folder could not be moved aside, so {name} was not deleted")
+            })?;
+            if let Err(err) = db.delete(id) {
+                if let Some(to) = &moved
+                    && let Err(back) = craft_host::documents::restore_account_folder(dir, &name, to)
+                {
+                    eprintln!("{back}");
+                }
+                return Err(e(err));
+            }
             println!("{name}: deleted");
+            if let Some(to) = moved {
+                println!("{name}: document folder kept in {}", to.display());
+            }
         }
         UserCommand::Import { file } => {
             let text = std::fs::read_to_string(&file)

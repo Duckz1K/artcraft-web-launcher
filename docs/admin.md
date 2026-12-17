@@ -122,6 +122,8 @@ Run them with `docker compose exec -T host craft-host user …` (`-T` passes sta
 - Changes apply at once to existing sessions, also when made from the CLI: a new role is used on
   the next request; a new password, a removed identity or a deleted account ends that account's
   sessions.
+- With `[documents]`, deleting an account moves its document folder to `DIR/.deleted/`, so that a
+  new account with the same name starts empty; see [configuration](configuration.md#documents).
 - The last administrator cannot be demoted or deleted in **Users** or with the CLI, and nobody
   can delete their own account. Exception, by design: with provider roles (`admin_groups` etc.)
   an OIDC sign-in applies the provider's role even to the last administrator.

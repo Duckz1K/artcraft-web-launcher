@@ -2425,3 +2425,70 @@ fn documents_are_off_unless_enabled() {
         404
     );
 }
+
+#[test]
+fn a_deleted_accounts_documents_are_kept_aside_and_not_handed_to_a_new_account() {
+    let gh = FakeGitHub::start();
+    let docs = tempfile::tempdir().unwrap();
+    let e = installed_env(
+        &gh,
+        &format!(
+            "[auth]\nmethods = [\"local\"]\napps = \"signed-in\"\n[admin]\nenabled = true\n[documents]\nenabled = true\ndir = {:?}\napps = [\"testcraft\"]\n",
+            docs.path().display().to_string()
+        ),
+    );
+    write_users(
+        &e,
+        &[("ana", "s3cret-pw", "admin"), ("bo", "bo-password", "user")],
+    );
+    let s = start(&e);
+    let u = &s.url;
+    let ana = session_from(&form_login(u, "ana", "s3cret-pw", ""));
+    let (cookies, csrf) = admin_headers(u, &ana);
+    let h = [
+        ("Cookie", cookies.as_str()),
+        ("X-Craft-CSRF", csrf.as_str()),
+    ];
+    let post = |path: &str, body: &str| {
+        request(
+            "POST",
+            &format!("{u}/admin/api/users{path}"),
+            &h,
+            Some(("application/json", body.as_bytes())),
+        )
+    };
+    let bo_id = json_body(&get(
+        &format!("{u}/admin/api/users"),
+        &[("Cookie", &cookies)],
+    ))["users"][1]["id"]
+        .as_i64()
+        .unwrap();
+    std::fs::create_dir_all(docs.path().join("bo/testcraft")).unwrap();
+    std::fs::write(docs.path().join("bo/testcraft/plan.txt"), b"bo's").unwrap();
+
+    assert_eq!(post(&format!("/{bo_id}/delete"), "").status, 200);
+    assert!(!docs.path().join("bo").exists());
+    let kept: Vec<_> = std::fs::read_dir(docs.path().join(".deleted"))
+        .unwrap()
+        .map(|d| d.unwrap().path())
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        std::fs::read(kept[0].join("testcraft/plan.txt")).unwrap(),
+        b"bo's"
+    );
+
+    // A new account under the same name, in any case, starts with no documents.
+    assert_eq!(
+        post(
+            "",
+            r#"{"username":"Bo","password":"another password","role":"user"}"#
+        )
+        .status,
+        201
+    );
+    let bo = session_from(&form_login(u, "Bo", "another password", ""));
+    let files = get(&format!("{u}/documents/api/files"), &[("Cookie", &bo)]);
+    assert_eq!(files.status, 200, "{}", files.text());
+    assert_eq!(json_body(&files)["files"].as_array().unwrap().len(), 0);
+}

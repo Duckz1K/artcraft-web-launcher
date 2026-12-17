@@ -75,6 +75,55 @@ pub fn account_folder(user: &str) -> Option<String> {
         .filter(|n| clean_part(n).is_some())
 }
 
+/// Where the folders of deleted accounts are kept, below the documents directory. No account
+/// can be named after it: user names start with a letter or digit.
+pub const DELETED: &str = ".deleted";
+
+/// Move the folder of an account being deleted to `DIR/.deleted/<account>-<UTC time>`, so that
+/// an account created later under the same name starts empty while the files stay on disk.
+/// Returns the new place, or `None` when the account has no folder (or there is no directory).
+pub fn retire_account_folder(dir: &Path, user: &str) -> Result<Option<PathBuf>, String> {
+    let Some(name) = account_folder(user) else {
+        return Ok(None);
+    };
+    let src = dir.join(&name);
+    match fs::symlink_metadata(&src) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", src.display())),
+    }
+    let aside = dir.join(DELETED);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(DIR_MODE)
+        .create(&aside)
+        .map_err(|e| format!("{}: {e}", aside.display()))?;
+    let stamp: String = crate::timeutil::now_iso()
+        .chars()
+        .filter(|c| !matches!(c, '-' | ':'))
+        .collect();
+    let mut dest = aside.join(format!("{name}-{stamp}"));
+    if fs::symlink_metadata(&dest).is_ok() {
+        dest = aside.join(format!("{name}-{stamp}-{}", random_hex(3)));
+    }
+    fs::rename(&src, &dest).map_err(|e| format!("moving {} aside: {e}", src.display()))?;
+    let _ = fsync_dir(dir);
+    let _ = fsync_dir(&aside);
+    Ok(Some(dest))
+}
+
+/// Undo [`retire_account_folder`] when the account could not be deleted after all.
+pub fn restore_account_folder(dir: &Path, user: &str, from: &Path) -> Result<(), String> {
+    let name = account_folder(user).ok_or("not an account name")?;
+    let dest = dir.join(name);
+    if fs::symlink_metadata(&dest).is_ok() {
+        return Err(format!("{} exists again", dest.display()));
+    }
+    fs::rename(from, &dest).map_err(|e| format!("moving {} back: {e}", from.display()))?;
+    let _ = fsync_dir(dir);
+    Ok(())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum DocError {
     /// The path is not one a person could name.
@@ -678,6 +727,34 @@ pub async fn host_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deleted_accounts_folder_is_moved_aside_not_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(retire_account_folder(dir.path(), "Bob").unwrap(), None);
+        fs::create_dir_all(dir.path().join("bob/gridcraft")).unwrap();
+        fs::write(dir.path().join("bob/gridcraft/a.csv"), b"1").unwrap();
+        let first = retire_account_folder(dir.path(), "Bob").unwrap().unwrap();
+        assert!(!dir.path().join("bob").exists());
+        assert_eq!(first.parent().unwrap(), dir.path().join(DELETED));
+        let leaf = first.file_name().unwrap().to_str().unwrap();
+        assert!(leaf.starts_with("bob-") && leaf.ends_with('Z'), "{leaf}");
+        assert_eq!(fs::read(first.join("gridcraft/a.csv")).unwrap(), b"1");
+        assert!(Folder::new(dir.path(), "bob").list().unwrap().is_empty());
+        // The same name again, in the same second, keeps both.
+        fs::create_dir(dir.path().join("bob")).unwrap();
+        let second = retire_account_folder(dir.path(), "bob").unwrap().unwrap();
+        assert_ne!(first, second);
+        assert!(first.exists() && second.exists());
+        restore_account_folder(dir.path(), "bob", &second).unwrap();
+        assert!(dir.path().join("bob").is_dir());
+        assert!(restore_account_folder(dir.path(), "bob", &first).is_err());
+        // No documents directory at all: nothing to do.
+        assert_eq!(
+            retire_account_folder(&dir.path().join("none"), "bob").unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn the_documents_directory_must_be_a_writable_directory() {
