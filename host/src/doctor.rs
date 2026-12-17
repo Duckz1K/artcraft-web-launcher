@@ -535,6 +535,16 @@ pub fn run(paths: Paths, network: bool) -> Report {
             r.ok("release directories share DATA_DIR's filesystem (atomic promotion possible)");
         }
     }
+    if cfg.documents.enabled {
+        check_dir(
+            &mut r,
+            "DOCUMENTS_DIR",
+            &cfg.documents.dir,
+            true,
+            &me,
+            umask,
+        );
+    }
     if let Some(tp) = cfg.token_path() {
         check_secret_file(&mut r, "GitHub token file", &tp);
     }

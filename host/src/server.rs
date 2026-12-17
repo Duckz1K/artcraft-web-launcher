@@ -386,6 +386,20 @@ pub async fn serve(shared: Arc<Shared>) -> anyhow::Result<()> {
             ),
         }
     }
+    let documents = &shared.cfg().documents;
+    if documents.enabled {
+        match documents::check_dir(&documents.dir) {
+            Ok(()) => log::info!("documents in {}", documents.dir.display()),
+            Err(e) => {
+                let me = crate::doctor::Identity::current();
+                log::error!(
+                    "documents: {e}; the server runs as uid {} gid {}, which needs read and write access there (see docs/configuration.md)",
+                    me.uid,
+                    me.gid
+                );
+            }
+        }
+    }
     axum::serve(
         listener,
         router(shared).into_make_service_with_connect_info::<SocketAddr>(),

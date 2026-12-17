@@ -424,9 +424,9 @@ async function account() {
   }
   if (me.link_url) {
     const link = document.getElementById("account-link");
-    link.textContent = `Link ${me.link_name}`;
+    link.textContent = t("Link {name}", { name: me.link_name });
     link.href = me.link_url;
-    link.title = `Sign in with ${me.link_name} next time`;
+    link.title = t("Sign in with {name} next time", { name: me.link_name });
     link.hidden = false;
   }
   const logout = document.getElementById("account-logout");

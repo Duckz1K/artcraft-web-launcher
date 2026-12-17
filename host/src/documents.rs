@@ -101,6 +101,33 @@ impl From<io::Error> for DocError {
     }
 }
 
+/// An I/O failure on `path`, named in the message so that the log says where it happened.
+fn at(path: &Path) -> impl FnOnce(io::Error) -> DocError + '_ {
+    move |e| match DocError::from(e) {
+        DocError::Io(m) => DocError::Io(format!("{}: {m}", path.display())),
+        other => other,
+    }
+}
+
+/// Whether the server can use the documents directory: an existing directory that it can list
+/// and write into. Checked at startup, so that a missing volume or permission shows in the log
+/// before anyone opens a document.
+pub fn check_dir(dir: &Path) -> Result<(), String> {
+    let meta = fs::metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    fs::read_dir(dir).map_err(|e| format!("{} cannot be listed: {e}", dir.display()))?;
+    let probe = dir.join(format!(".craft-probe-{}", random_hex(4)));
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(FILE_MODE)
+        .open(&probe)
+        .map_err(|e| format!("{} is not writable: {e}", dir.display()))?;
+    fs::remove_file(&probe).map_err(|e| format!("{}: {e}", probe.display()))
+}
+
 /// One account's folder.
 pub struct Folder {
     root: PathBuf,
@@ -146,7 +173,7 @@ impl Folder {
                 Ok(m) if i + 1 < parts.len() && !m.is_dir() => return Err(DocError::Conflict),
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => break,
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(at(&p)(e)),
             }
         }
         Ok((self.root.join(parts.join("/")), parts))
@@ -161,16 +188,16 @@ impl Folder {
             let rd = match fs::read_dir(&dir) {
                 Ok(rd) => rd,
                 Err(e) if e.kind() == io::ErrorKind::NotFound && depth == 0 => break,
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(at(&dir)(e)),
             };
             for item in rd {
-                let item = item?;
+                let item = item.map_err(at(&dir))?;
                 let name = item.file_name().to_string_lossy().into_owned();
                 if clean_part(&name).is_none() {
                     continue;
                 }
                 let rel = format!("{prefix}{name}");
-                let meta = item.metadata()?;
+                let meta = item.metadata().map_err(at(&item.path()))?;
                 if meta.is_dir() && depth + 1 < MAX_DEPTH {
                     stack.push((item.path(), format!("{rel}/"), depth + 1));
                 } else if meta.is_file() {
@@ -189,7 +216,7 @@ impl Folder {
     /// The regular file a path names.
     pub fn file(&self, rel: &str) -> Result<PathBuf, DocError> {
         let (p, _) = self.resolve(rel)?;
-        let meta = fs::symlink_metadata(&p)?;
+        let meta = fs::symlink_metadata(&p).map_err(at(&p))?;
         if !meta.is_file() {
             return Err(DocError::NotFound);
         }
@@ -204,7 +231,8 @@ impl Folder {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(DIR_MODE)
-            .create(dir)?;
+            .create(dir)
+            .map_err(at(dir))?;
         // A part made a folder above may have raced with a link; check again.
         self.resolve(&parts.join("/"))?;
         let tmp = dir.join(format!(".{}.{}.tmp", parts.last().unwrap(), random_hex(6)));
@@ -212,7 +240,8 @@ impl Folder {
             .write(true)
             .create_new(true)
             .mode(FILE_MODE)
-            .open(&tmp)?;
+            .open(&tmp)
+            .map_err(at(&tmp))?;
         Ok((tmp, f))
     }
 
@@ -227,13 +256,14 @@ impl Folder {
             }
             if create_only {
                 // No replacing a file created meanwhile: link fails if the name exists.
-                fs::hard_link(tmp, &p)?;
-                fs::remove_file(tmp)?;
+                fs::hard_link(tmp, &p).map_err(at(&p))?;
+                fs::remove_file(tmp).map_err(at(tmp))?;
             } else {
-                fs::rename(tmp, &p)?;
+                fs::rename(tmp, &p).map_err(at(&p))?;
             }
-            fsync_dir(p.parent().unwrap())?;
-            Ok(entry(parts.join("/"), &fs::metadata(&p)?))
+            let dir = p.parent().unwrap();
+            fsync_dir(dir).map_err(at(dir))?;
+            Ok(entry(parts.join("/"), &fs::metadata(&p).map_err(at(&p))?))
         })();
         if result.is_err() {
             let _ = fs::remove_file(tmp);
@@ -243,8 +273,9 @@ impl Folder {
 
     pub fn delete(&self, rel: &str) -> Result<(), DocError> {
         let p = self.file(rel)?;
-        fs::remove_file(&p)?;
-        fsync_dir(p.parent().unwrap())?;
+        fs::remove_file(&p).map_err(at(&p))?;
+        let dir = p.parent().unwrap();
+        fsync_dir(dir).map_err(at(dir))?;
         Ok(())
     }
 }
@@ -447,10 +478,14 @@ async fn copy_body(body: Body, mut out: tokio::fs::File, max: u64) -> Result<(),
             if total > max {
                 return Err(DocError::TooLarge);
             }
-            out.write_all(&data).await?;
+            out.write_all(&data)
+                .await
+                .map_err(|e| DocError::Io(format!("writing a document: {e}")))?;
         }
     }
-    out.sync_all().await?;
+    out.sync_all()
+        .await
+        .map_err(|e| DocError::Io(format!("writing a document: {e}")))?;
     Ok(())
 }
 
@@ -643,6 +678,36 @@ pub async fn host_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_documents_directory_must_be_a_writable_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        check_dir(dir.path()).unwrap();
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "probe removed"
+        );
+        let missing = dir.path().join("missing");
+        assert!(check_dir(&missing).unwrap_err().contains("missing"));
+        let file = dir.path().join("file");
+        fs::write(&file, b"x").unwrap();
+        assert!(check_dir(&file).unwrap_err().contains("not a directory"));
+    }
+
+    #[test]
+    fn io_failures_name_the_path() {
+        let p = Path::new("/srv/documents/ana");
+        let e = io::Error::from(io::ErrorKind::PermissionDenied);
+        match at(p)(e) {
+            DocError::Io(m) => assert!(m.starts_with("/srv/documents/ana: "), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            at(p)(io::Error::from(io::ErrorKind::NotFound)),
+            DocError::NotFound
+        ));
+    }
 
     #[test]
     fn paths_a_person_could_name_are_accepted() {
