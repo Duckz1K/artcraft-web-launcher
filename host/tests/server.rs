@@ -2492,3 +2492,20 @@ fn a_deleted_accounts_documents_are_kept_aside_and_not_handed_to_a_new_account()
     assert_eq!(files.status, 200, "{}", files.text());
     assert_eq!(json_body(&files)["files"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn favicon_requests_get_the_launcher_icon_even_before_sign_in() {
+    let gh = FakeGitHub::start();
+    let e = installed_env(&gh, "[auth]\nmethods = [\"local\"]\napps = \"signed-in\"\n");
+    let s = start(&e);
+    let u = &s.url;
+    let r = get(&format!("{u}/favicon.ico"), &[]);
+    assert_eq!(r.status, 302, "{}", r.text());
+    assert_eq!(r.header("location"), Some("launcher/icons/artcraft.svg"));
+    let icon = get(&format!("{u}/launcher/icons/artcraft.svg"), &[]);
+    assert_eq!(icon.status, 200);
+    assert!(
+        icon.header("content-type")
+            .is_some_and(|t| t.starts_with("image/svg+xml"))
+    );
+}

@@ -315,12 +315,19 @@ async fn host_gate(
     next.run(req).await
 }
 
+/// Pages without an icon of their own (an app's, the sign-in page) make the browser ask for
+/// `/favicon.ico`: answer with the launcher's icon instead of a 404.
+async fn favicon() -> Response<Body> {
+    redirect(StatusCode::FOUND, "launcher/icons/artcraft.svg")
+}
+
 pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/", get(launcher))
         .route("/launcher/shots/{app}/{file}", get(launcher_shot))
         .route("/launcher/discovered/{file}", get(discovered_logo))
         .route("/launcher/{*path}", get(launcher_asset))
+        .route("/favicon.ico", get(favicon))
         .route("/status.json", get(status_json))
         .route("/healthz", get(healthz))
         .route("/readyz/{entry}", get(readyz))
