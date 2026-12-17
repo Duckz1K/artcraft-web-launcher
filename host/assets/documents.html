@@ -17,21 +17,33 @@
   #notice { padding: 8px 12px; border-radius: 6px; margin: 8px 0; background: color-mix(in srgb, var(--warn) 14%, var(--bg)); }
   #notice[hidden] { display: none; }
   section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin: 16px 0; padding: 12px 16px; }
+  section[hidden] { display: none; }
   section.drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
-  section h2 { display: flex; align-items: center; gap: 10px; font-size: 16px; margin: 0 0 8px; }
-  section h2 img { width: 28px; height: 28px; border-radius: 6px; }
-  section h2 .tools { margin-left: auto; display: flex; gap: 8px; font-size: 13px; font-weight: 400; }
-  .tools a, .tools label, button { font: inherit; color: inherit; border: 1px solid var(--line); background: transparent; border-radius: 6px; padding: 3px 10px; cursor: pointer; text-decoration: none; }
-  .tools a.primary { border-color: var(--accent); color: var(--accent); }
+  .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 0 0 8px; }
+  .new { display: flex; flex-wrap: wrap; gap: 8px; }
+  .new a { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px 4px 4px; color: inherit; text-decoration: none; }
+  .new a:hover { border-color: var(--accent); }
+  .new img { width: 24px; height: 24px; border-radius: 5px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+  .crumbs { font-size: 16px; font-weight: 600; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .crumbs a { color: var(--accent); text-decoration: none; font-weight: 400; }
+  .crumbs .sep { color: var(--muted); }
+  .bar .tools { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px; align-items: center; }
+  .tools input[type=search] { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; width: 180px; }
+  .tools label.toggle { color: var(--muted); display: flex; gap: 5px; align-items: center; cursor: pointer; }
   .tools input[type=file] { display: none; }
+  .btn, button { font: inherit; color: inherit; border: 1px solid var(--line); background: transparent; border-radius: 6px; padding: 3px 10px; cursor: pointer; text-decoration: none; }
   table { width: 100%; border-collapse: collapse; }
   td { padding: 5px 6px; border-top: 1px solid var(--line); vertical-align: middle; }
-  td.name { width: 55%; word-break: break-word; }
-  td.name a { color: inherit; font-weight: 600; }
+  td.name { width: 52%; word-break: break-word; }
+  td.name a { color: inherit; font-weight: 600; text-decoration: none; }
+  td.name a:hover { text-decoration: underline; }
+  td.name .none { color: var(--muted); }
+  .ico { display: inline-block; width: 22px; height: 22px; border-radius: 5px; vertical-align: middle; margin-right: 8px; text-align: center; }
   td.num { color: var(--muted); white-space: nowrap; text-align: right; }
   td.act { white-space: nowrap; text-align: right; }
   td.act a, td.act button, td.act select { font-size: 12px; margin-left: 4px; }
-  td.act a { color: var(--accent); }
+  td.act a.dl { color: var(--accent); }
   .empty { color: var(--muted); padding: 4px 0; }
   button.danger { color: var(--warn); }
 </style>
@@ -44,7 +56,8 @@
 </header>
 <main>
   <div id="notice" role="alert" hidden></div>
-  <div id="sections"></div>
+  <section id="new" hidden></section>
+  <section id="browser"></section>
 </main>
 <script src="list.js"></script>
 </body>
