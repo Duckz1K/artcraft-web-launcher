@@ -754,13 +754,18 @@ const LIST_HTML: &str = include_str!("../assets/documents.html");
 const LIST_JS: &str = include_str!("../assets/documents.js");
 
 /// Whether the launcher opens `app` on the account's documents: documents are on, the app is
-/// enabled, listed in `[documents] apps` and served on this origin (an app on its own origin
-/// keeps its own browser storage and is opened there).
+/// enabled, served on this origin (an app on its own origin keeps its own browser storage and is
+/// opened there) and speaks the `craft-web-host` messages. That is `[documents] apps` when set;
+/// otherwise one of [`crate::config::DEFAULT_DOCUMENT_APPS`] or an app whose active release was
+/// found to have the bridge (see [`crate::doc_support`]).
 pub fn hosted(cfg: &crate::config::Config, app: &crate::config::AppConfig) -> bool {
     cfg.documents.enabled
         && cfg.is_enabled(app)
         && app.origin.is_none()
-        && cfg.documents.apps.contains(&app.id)
+        && match &cfg.documents.apps {
+            Some(list) => list.contains(&app.id),
+            None => crate::doc_support::speaks_bridge(cfg, &app.id),
+        }
 }
 
 #[derive(Serialize)]
@@ -770,6 +775,9 @@ struct HostedApp {
     /// Site-relative.
     icon: Option<String>,
     color: String,
+    /// The extensions its release says it opens (lowercase, no dot), found in its repository's
+    /// desktop entry; empty when unknown. The documents page adds them to its own table.
+    opens: Vec<String>,
 }
 
 /// `GET /documents/api/apps`: the apps that open documents, in the launcher's order.
@@ -782,6 +790,7 @@ pub async fn apps(
         return r;
     }
     let cfg = s.cfg();
+    let known = crate::doc_support::known(&cfg.paths.state);
     let list: Vec<HostedApp> = cfg
         .apps
         .iter()
@@ -791,6 +800,10 @@ pub async fn apps(
             name: a.name.clone(),
             icon: crate::assets::logo(&a.id),
             color: a.color.clone(),
+            opens: known
+                .get(&a.id)
+                .and_then(|f| f.extensions.clone())
+                .unwrap_or_default(),
         })
         .collect();
     let mut res = Json(serde_json::json!({ "apps": list })).into_response();

@@ -179,6 +179,8 @@ fn updater_loop(live: Arc<LiveConfig>, activity: Arc<Activity>, phase: Arc<Mutex
         }
         Err(e) => log::warn!("{e:#}"),
     }
+    // What the installed apps do with documents (a release installed before this was read).
+    crate::doc_support::refresh(&cfg);
     // The feed is read once per [discovery] interval, across restarts; an app found is due at
     // once.
     let mut next_discovery = discovery_round(&live);
@@ -221,6 +223,8 @@ fn updater_loop(live: Arc<LiveConfig>, activity: Arc<Activity>, phase: Arc<Mutex
         let updater = Updater::new(&cfg).with_activity(activity.clone());
         if now >= next_tick {
             activate_idle(&cfg, &updater);
+            // A release activated here or from /admin, or a download to try again.
+            crate::doc_support::refresh(&cfg);
             next_tick = now + ACTIVATION_TICK_SECS;
         }
         if now < next {
@@ -234,6 +238,7 @@ fn updater_loop(live: Arc<LiveConfig>, activity: Arc<Activity>, phase: Arc<Mutex
             Ok(_lock) => match updater.prepare() {
                 Ok(()) => {
                     cycle(&cfg, &updater, false);
+                    crate::doc_support::refresh(&cfg);
                 }
                 Err(e) => log::error!("update cycle failed: {e:#}"),
             },

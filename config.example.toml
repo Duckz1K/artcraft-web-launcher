@@ -126,6 +126,7 @@ interval = "1d"                # at least 1h
 # dir = "/srv/documents"
 # max_file = "1GiB"
 # Apps opened on the documents from the launcher (their web builds speak craft-web-host).
+# Not set: found in the installed releases, with the file types each opens. Set: only these.
 # apps = ["cadcraft", "deckcraft", "figcraft", "filmcraft", "gridcraft", "pdfcraft", "vectorcraft", "wordcraft"]
 
 # Per-app settings. Built-in apps: photocraft, vectorcraft, filmcraft, lightcraft, pdfcraft,

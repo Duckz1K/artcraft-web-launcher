@@ -5,6 +5,20 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- The launcher finds by itself which apps open documents and which files they open. When an
+  app's release is installed or activated, its WebAssembly is searched for the
+  `craft-web-host` bridge, and an app that has it opens on the documents without listing it in
+  `[documents] apps` (the eight apps surveyed in December 2026 always do). For those apps, the
+  file types are read from the desktop entry that the app's repository publishes for that
+  release (`packaging/linux/ai.storyteller.<id>.desktop`, two small downloads from
+  raw.githubusercontent.com per release, no GitHub API request) and added to the documents
+  page: after the apps it already names for a type, in **Open with…**, or as the app a click
+  opens for a type it did not know (`.tsv`, `.xlsm`, `.docm`…). What was found is kept in
+  `STATE_DIR/documents-support.json`. `[documents] apps`, when set, still decides alone which
+  apps open documents; it no longer has a default value.
+
 ### Fixed
 
 - TextureCraft 0.7.3, MaterialCraft 0.5.0 and FigCraft 0.21.0 failed validation ("not a
