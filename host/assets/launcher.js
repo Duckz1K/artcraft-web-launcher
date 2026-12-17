@@ -421,6 +421,9 @@ async function account() {
     const documents = document.getElementById("account-documents");
     documents.href = me.documents_url;
     documents.hidden = false;
+    document.getElementById("storage-note").textContent = t(
+      "Files of the Documents page are kept on this server, in your account's folder. Libraries, and documents opened without the Documents page, live in this browser for this address: export or back them up from inside each app.",
+    );
   }
   if (me.link_url) {
     const link = document.getElementById("account-link");

@@ -165,6 +165,7 @@ fn is_navigation(headers: &HeaderMap) -> bool {
 /// for enabled apps, so they follow the apps' access rule.
 fn open_path(path: &str) -> bool {
     path == "/healthz"
+        || path == "/favicon.ico"
         || path == "/admin"
         || (["/readyz/", "/auth/", "/launcher/", "/admin/"]
             .iter()

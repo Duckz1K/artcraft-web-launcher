@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::{Role, SignIn};
 use crate::auth::{CSRF_COOKIE, Principal, cookie, cookie_secure, csrf_cookie, csrf_ok};
+use crate::documents;
 use crate::fsutil::random_hex;
 use crate::login::{Ctx, Denied, authenticate, ctx, denied_page};
 use crate::ops::{Outcome, Updater};
@@ -346,7 +347,34 @@ pub async fn users_action(
         "delete" if p.user_id == Some(id) => {
             return json_error(StatusCode::CONFLICT, "you cannot delete your own account");
         }
-        "delete" => s.users.delete(id).map(|()| None),
+        "delete" => {
+            let dir = s.cfg().documents.dir.clone();
+            let moved = match documents::retire_account_folder(&dir, &target.username) {
+                Ok(m) => m,
+                Err(e) => {
+                    log::error!("documents: {e}");
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "the account's document folder could not be moved aside, so the account was not deleted; see the server log",
+                    );
+                }
+            };
+            let result = s.users.delete(id).map(|()| None);
+            match (&result, &moved) {
+                (Ok(_), Some(to)) => log::info!(
+                    "documents: folder of deleted user {} kept in {}",
+                    target.username,
+                    to.display()
+                ),
+                (Err(_), Some(to)) => {
+                    if let Err(e) = documents::restore_account_folder(&dir, &target.username, to) {
+                        log::error!("documents: {e}");
+                    }
+                }
+                _ => {}
+            }
+            result
+        }
         "unlink" => s.users.unlink_oidc(id).map(Some),
         _ => return json_error(StatusCode::NOT_FOUND, "unknown action"),
     };
