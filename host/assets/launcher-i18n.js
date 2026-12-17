@@ -3,6 +3,18 @@ const ENGLISH = { code: "en", plural: "one_other" };
 let language = ENGLISH;
 const rows = new Map();
 
+// This server's own labels, which the upstream catalogue does not have. A row of the upstream
+// catalogue with the same source wins; other languages show these in English.
+const HOST_ROWS = {
+  fr: {
+    Admin: "Administration",
+    "Sign out": "Se déconnecter",
+    "Open without documents": "Ouvrir sans documents",
+    "Link {name}": "Associer {name}",
+    "Sign in with {name} next time": "Se connecter avec {name} la prochaine fois",
+  },
+};
+
 export function format(source, values = {}) {
   return source.replace(/\{([^{}]+)\}/g, (placeholder, key) =>
     Object.hasOwn(values, key) ? String(values[key]) : placeholder,
@@ -97,6 +109,9 @@ export async function initLanguage() {
         if (fields.length !== 3) continue;
         const [context, source, translation] = fields.map(unescape);
         rows.set(`${context}\t${source}`, translation);
+      }
+      for (const [source, translation] of Object.entries(HOST_ROWS[language.code] ?? {})) {
+        if (!rows.has(`\t${source}`)) rows.set(`\t${source}`, translation);
       }
     }
   } catch {
