@@ -33,7 +33,7 @@
     pending: "Document non enregistré : enregistrez-le ou téléchargez-le avant de quitter.",
     saveTitle: "Enregistrer sous", nameLabel: "Nom", save: "Enregistrer", cancel: "Annuler",
     exists: (n) => `« ${n} » existe déjà. Le remplacer ?`, replace: "Remplacer", otherName: "Choisir un autre nom",
-    notSaved: (n) => `« ${n} » n'est pas enregistré.`, saveAgain: "Enregistrer…", emptyName: "Indiquez un nom.",
+    notSaved: (n) => `« ${n} » n'est pas enregistré.`, notSavedDoc: (n) => `Les dernières modifications de « ${n} » ne sont pas enregistrées.`, saveAgain: "Enregistrer…", emptyName: "Indiquez un nom.",
   } : {
     untitled: "New document", saved: "Saved", unsaved: "Unsaved changes",
     saving: "Saving…", opening: "Opening…", failedSave: "Could not save",
@@ -43,7 +43,7 @@
     pending: "Unsaved document: save or download it before leaving.",
     saveTitle: "Save as", nameLabel: "Name", save: "Save", cancel: "Cancel",
     exists: (n) => `"${n}" already exists. Replace it?`, replace: "Replace", otherName: "Choose another name",
-    notSaved: (n) => `"${n}" is not saved.`, saveAgain: "Save…", emptyName: "Enter a name.",
+    notSaved: (n) => `"${n}" is not saved.`, notSavedDoc: (n) => `The latest changes to "${n}" are not saved.`, saveAgain: "Save…", emptyName: "Enter a name.",
   };
   document.documentElement.lang = fr ? "fr" : "en";
   document.getElementById("back").textContent = "Documents";
@@ -54,7 +54,8 @@
   const written = new Map(); // name the app saved under -> path this page wrote (or opened)
   if (current) written.set(baseName(current), current);
   let dirty = false, ready = false, busy = 0, lastState = "";
-  const failures = new Set();
+  const failures = new Set(); // names of saves still to do; DOC for the opened document's own
+  const DOC = "\u0000document";
   let chain = Promise.resolve();
 
   function baseName(p) { return p.slice(p.lastIndexOf("/") + 1); }
@@ -235,6 +236,11 @@
     if (!blob) return;
     const name = cleanName(m.name);
     const isExport = m.export === true;
+    // The app keeps its own name for the document (Untitled.pdf) after the page saved it as
+    // another (test.pdf): speak of the file the person knows.
+    const ofDoc = !isExport && !!current && written.get(name) === current;
+    const key = ofDoc ? DOC : name;
+    const shown = ofDoc ? baseName(current) : name;
     busy++; render();
     try {
       let path;
@@ -253,16 +259,19 @@
           busy++; render();
         }
         if (path === null) {
-          failures.add(name);
-          notice(T.notSaved(name), [
+          failures.add(key);
+          notice(ofDoc ? T.notSavedDoc(shown) : T.notSaved(shown), [
             button(T.saveAgain, () => { notice(""); queue(() => save(Object.assign({}, m, { saveAs: true }))); }),
-            downloadLink(blob, name),
+            downloadLink(blob, shown),
           ], true);
           return;
         }
       }
       written.set(name, path);
+      failures.delete(key);
       failures.delete(name);
+      // Any later save of the document supersedes a version that was not saved.
+      if (!isExport) failures.delete(DOC);
       if (!isExport) {
         current = path;
         const q = new URLSearchParams(location.search);
@@ -274,10 +283,10 @@
       if (isExport && baseName(path) !== name) notice(T.renamed(name, baseName(path)), [], false);
       else if (!failures.size) notice("");
     } catch (e) {
-      failures.add(name);
-      notice(`${T.failedSave} « ${name} » (${e.message}).`, [
+      failures.add(key);
+      notice(`${T.failedSave} « ${shown} » (${e.message}).`, [
         button(T.retry, () => { notice(""); queue(() => save(m)); }),
-        downloadLink(blob, name),
+        downloadLink(blob, shown),
       ], true);
     } finally {
       busy--; render();
