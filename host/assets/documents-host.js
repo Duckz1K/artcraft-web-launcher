@@ -3,7 +3,8 @@
 // version 1). Files the page opens come from /documents/api; every file the app saves or
 // exports is written back there.
 //
-// Where a save goes, in the folder of the opened document (the app's own folder for a new one):
+// Where a save goes, in the folder of the opened document (for a new one, the folder the documents
+// page showed, or the app's own folder):
 // - Save As (saveAs: true), the first Save of a document that has no file yet, and a Save under a
 //   name this page does not know ask for a name in a dialog, the app's extension kept; an existing
 //   file other than the document's own is replaced only once the person confirms it.
@@ -50,7 +51,12 @@
 
   const params = new URLSearchParams(location.search);
   let current = params.get("file"); // path in the account's folder, or null for a new document
-  const folder = current && current.includes("/") ? current.slice(0, current.lastIndexOf("/")) : (current ? "" : app);
+  // A new document goes in the folder the documents page showed (?dir=…), else the app's own.
+  const startDir = (params.get("dir") || "").split("/").filter((p) => p && p !== "." && p !== "..").join("/");
+  const folder = current ? folderOf(current) : (params.has("dir") ? startDir : app);
+  const back = document.getElementById("back");
+  const backDir = current ? folderOf(current) : startDir;
+  if (backDir) back.href = "../#" + backDir.split("/").map(encodeURIComponent).join("/");
   const written = new Map(); // name the app saved under -> path this page wrote (or opened)
   if (current) written.set(baseName(current), current);
   let dirty = false, ready = false, busy = 0, lastState = "";
