@@ -13,6 +13,7 @@ pub mod catalog;
 pub mod config;
 pub mod daemon;
 pub mod discovery;
+pub mod doc_support;
 pub mod doctor;
 pub mod documents;
 pub mod fsutil;

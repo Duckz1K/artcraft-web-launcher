@@ -2391,6 +2391,8 @@ fn documents_stay_in_each_accounts_folder() {
     let apps = json_body(&get(&api("apps"), &[("Cookie", ana_session)]));
     assert_eq!(apps["apps"][0]["id"], "testcraft");
     assert_eq!(apps["apps"].as_array().unwrap().len(), 1);
+    // No file types found for its release (none was read).
+    assert_eq!(apps["apps"][0]["opens"], serde_json::json!([]));
     let status = json_body(&get(
         &format!("{u}/status.json"),
         &[("Cookie", ana_session)],

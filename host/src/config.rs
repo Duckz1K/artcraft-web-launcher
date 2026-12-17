@@ -262,11 +262,13 @@ pub struct DocumentsSettings {
     /// The largest file a save may write.
     pub max_file_bytes: u64,
     /// The apps whose web builds speak the `craft-web-host` messages: their launcher tile opens
-    /// them on the account's documents.
-    pub apps: Vec<String>,
+    /// them on the account's documents. `None` (the default): found in the installed releases,
+    /// see [`crate::doc_support`].
+    pub apps: Option<Vec<String>>,
 }
 
-/// The apps whose surveyed web releases (December 2026) have the `craft-web-host` bridge.
+/// The apps whose surveyed web releases (December 2026) have the `craft-web-host` bridge: the
+/// apps opened on documents until their installed release has been searched for it.
 pub const DEFAULT_DOCUMENT_APPS: &[&str] = &[
     "cadcraft",
     "deckcraft",
@@ -284,10 +286,7 @@ impl Default for DocumentsSettings {
             enabled: false,
             dir: PathBuf::from("/srv/documents"),
             max_file_bytes: 1 << 30,
-            apps: DEFAULT_DOCUMENT_APPS
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            apps: None,
         }
     }
 }
@@ -1390,7 +1389,7 @@ fn build_documents(
             d.max_file_bytes,
             problems,
         ),
-        apps: raw.apps.unwrap_or(d.apps),
+        apps: raw.apps.or(d.apps),
     };
     if !documents.enabled {
         return documents;

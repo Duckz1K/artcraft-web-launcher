@@ -37,7 +37,9 @@
 
   // The apps that read a type of file, by extension: the first opens it on a click, the others
   // are offered in "Open with…". A list that starts with null has no app for a click (FilmCraft
-  // imports pictures, sound and video into a new project rather than editing them).
+  // imports pictures, sound and video into a new project rather than editing them). The types an
+  // app's release says it opens (api/apps, `opens`) are added by addOpens: after the apps listed
+  // here, or as the only apps of a type this table does not name.
   const MEDIA = [null, "filmcraft"];
   const PICTURE = [null, "figcraft", "vectorcraft", "filmcraft"];
   const OPENS = {
@@ -111,11 +113,23 @@
   }
   function go(d) { location.hash = d ? folderHash(d) : ""; }
 
+  // Add the types the apps' releases say they open (in the launcher's order) to OPENS.
+  function addOpens() {
+    for (const a of apps) {
+      for (const ext of a.opens || []) {
+        if (!/^[a-z0-9_+-]{1,16}$/.test(ext)) continue;
+        const list = Object.hasOwn(OPENS, ext) ? OPENS[ext] : [];
+        if (!list.includes(a.id)) OPENS[ext] = list.concat(a.id);
+      }
+    }
+  }
+
   // The hosted apps that read a file, the one a click opens first (null when none does).
   function readers(path) {
     const name = baseName(path);
     const dot = name.lastIndexOf(".");
-    const list = dot > 0 ? OPENS[name.slice(dot + 1).toLowerCase()] : null;
+    const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+    const list = ext && Object.hasOwn(OPENS, ext) ? OPENS[ext] : null;
     if (!list) return { main: null, all: [] };
     const all = list.filter((id) => id && byId.has(id));
     return { main: list[0] && byId.has(list[0]) ? list[0] : null, all };
@@ -283,6 +297,7 @@
         if (!appsR.ok) throw new Error(await reason(appsR));
         apps = (await appsR.json()).apps;
         byId = new Map(apps.map((a) => [a.id, a]));
+        addOpens();
       }
       if (filesR.status === 404 && dir) return go(dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "");
       if (!filesR.ok) throw new Error(await reason(filesR));
