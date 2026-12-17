@@ -2408,6 +2408,52 @@ fn documents_stay_in_each_accounts_folder() {
 
     let h = w(&ana);
     let hs: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    // Renaming: needs the CSRF header, never replaces a file, and moves it.
+    let rename = |headers: &[(&str, &str)], from: &str, to: &str| {
+        request(
+            "POST",
+            &api(&format!("file/{from}")),
+            headers,
+            Some(("application/json", format!("{{\"to\": {to:?}}}").as_bytes())),
+        )
+    };
+    assert_eq!(
+        put(&ana, "vectorcraft/autre.svg", b"<svg/>", &[]).status,
+        200
+    );
+    assert_eq!(
+        rename(
+            &[("Cookie", ana_session)],
+            "vectorcraft/autre.svg",
+            "vectorcraft/x.svg"
+        )
+        .status,
+        403
+    );
+    assert_eq!(
+        rename(&hs, "vectorcraft/autre.svg", "vectorcraft/Mon logo.svg").status,
+        409
+    );
+    assert_eq!(rename(&hs, "vectorcraft/autre.svg", "../x.svg").status, 400);
+    let renamed = rename(&hs, "vectorcraft/autre.svg", "vectorcraft/Logo 2.svg");
+    assert_eq!(renamed.status, 200, "{}", renamed.text());
+    assert_eq!(json_body(&renamed)["path"], "vectorcraft/Logo 2.svg");
+    assert!(docs.path().join("ana/vectorcraft/Logo 2.svg").is_file());
+    assert!(!docs.path().join("ana/vectorcraft/autre.svg").exists());
+    assert_eq!(
+        rename(
+            &w(&bo)
+                .iter()
+                .map(|(k, v)| (*k, v.as_str()))
+                .collect::<Vec<_>>(),
+            "vectorcraft/Logo%202.svg",
+            "vectorcraft/z.svg"
+        )
+        .status,
+        404,
+        "another account cannot rename Ana's files"
+    );
+
     assert_eq!(
         request("DELETE", &api("file/vectorcraft/Mon%20logo.svg"), &hs, None).status,
         204
