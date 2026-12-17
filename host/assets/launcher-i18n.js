@@ -12,6 +12,10 @@ const HOST_ROWS = {
     "Open without documents": "Ouvrir sans documents",
     "Link {name}": "Associer {name}",
     "Sign in with {name} next time": "Se connecter avec {name} la prochaine fois",
+    "Documents and libraries live in this browser for this address. Export or back them up from inside each app; a different host name or port starts with empty storage.":
+      "Les documents et bibliothèques restent dans ce navigateur, pour cette adresse. Exportez-les ou sauvegardez-les depuis chaque app ; un autre nom d'hôte ou port repart d'un stockage vide.",
+    "Files of the Documents page are kept on this server, in your account's folder. Libraries, and documents opened without the Documents page, live in this browser for this address: export or back them up from inside each app.":
+      "Les fichiers de la page Documents sont conservés sur ce serveur, dans le dossier de votre compte. Les bibliothèques, et les documents ouverts sans passer par la page Documents, restent dans ce navigateur pour cette adresse : exportez-les ou sauvegardez-les depuis chaque app.",
   },
 };
 
